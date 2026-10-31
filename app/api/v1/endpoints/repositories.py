@@ -3,7 +3,6 @@ from typing import List
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import RepositoryNotFoundError
 from app.database import get_db
 from app.models.repository import Repository
 from app.schemas.repository import RepositoryCreate, RepositoryList, RepositoryResponse
@@ -12,12 +11,24 @@ from app.services import indexer_service
 router = APIRouter()
 
 
+def derive_repo_name(url: str) -> str:
+    """Extract repository name from GitHub or Git URL."""
+    clean_url = url.strip().rstrip("/")
+    if clean_url.endswith(".git"):
+        clean_url = clean_url[:-4]
+    name = clean_url.split("/")[-1]
+    return name if name else "repository"
+
+
 @router.post("", response_model=RepositoryResponse, status_code=status.HTTP_201_CREATED)
 def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
-    """Register a new repository."""
+    """Register a new repository with GitHub URL and branch."""
+    repo_name = body.name.strip() if body.name and body.name.strip() else derive_repo_name(body.url)
+
     repo = Repository(
-        name=body.name,
-        url=body.url,
+        name=repo_name,
+        url=body.url.strip(),
+        branch=body.branch.strip() if body.branch else "main",
         user_id=body.user_id,
     )
     db.add(repo)
@@ -28,8 +39,8 @@ def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
 
 @router.get("", response_model=RepositoryList)
 def list_repositories(db: Session = Depends(get_db)):
-    """List all repositories."""
-    repos = db.query(Repository).all()
+    """List all registered repositories."""
+    repos = db.query(Repository).order_by(Repository.created_at.desc()).all()
     return RepositoryList(repositories=repos, total=len(repos))
 
 
