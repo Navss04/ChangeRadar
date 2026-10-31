@@ -1,4 +1,4 @@
-"""Indexing pipeline: orchestrates git clone, AST parsing, graph building, and vector embeddings."""
+"""Indexing pipeline: orchestrates git clone, file scanning, AST parsing, graph building, and vector embeddings."""
 
 import logging
 import os
@@ -11,9 +11,11 @@ from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
 from app.models.dependency import Dependency
 from app.models.repository import Repository
+from app.models.repository_file import RepositoryFile
 from app.services import git_service, parser_service
 from app.services.chunking_service import ChunkingService
 from app.services.graph_service import DependencyGraph
+from app.services.indexing_service import IndexingService
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +25,8 @@ async def index_repository(repo_id: str, db: Session) -> bool:
 
     1. Sets repo status to "indexing".
     2. Clones (or pulls) the repository.
-    3. Walks every .py file and parses its symbols.
-    4. Persists CodeSymbol rows.
+    3. Scans Python files and records RepositoryFile rows.
+    4. Walks every .py file and parses its symbols into CodeSymbol.
     5. Builds a Dependency graph and persists Dependency rows.
     6. Chunks code symbols and generates vector embeddings into CodeChunk rows.
     7. Sets repo status to "indexed".
@@ -43,11 +45,14 @@ async def index_repository(repo_id: str, db: Session) -> bool:
         # ---- Step 2: clone / pull -----------------------------------------
         git_service.clone_repository(repo.url, repo.local_path)
 
-        # ---- Step 3: collect all Python files -----------------------------
-        py_files = git_service.get_all_python_files(repo.local_path)
-        logger.info("Indexing %d Python files for repo %s", len(py_files), repo_id)
+        # ---- Step 3: scan files and record RepositoryFile rows -------------
+        scanner = IndexingService()
+        scanned_files = scanner.scan_files(repo.local_path)
+        logger.info("Indexing %d Python files for repo %s", len(scanned_files), repo_id)
 
-        # ---- Step 4: clean previous records if re-indexing ----------------
+        # Clean previous file and symbol records
+        db.query(RepositoryFile).filter(RepositoryFile.repository_id == repo_id).delete(synchronize_session=False)
+
         old_symbols = db.query(CodeSymbol.id).filter(CodeSymbol.repository_id == repo_id).all()
         old_symbol_ids = [s[0] for s in old_symbols]
         if old_symbol_ids:
@@ -57,13 +62,28 @@ async def index_repository(repo_id: str, db: Session) -> bool:
         db.query(CodeSymbol).filter(CodeSymbol.repository_id == repo_id).delete(synchronize_session=False)
         db.flush()
 
-        # ---- Step 5: parse symbols and persist ----------------------------
+        # Save RepositoryFile rows
+        for sf in scanned_files:
+            db.add(
+                RepositoryFile(
+                    repository_id=repo_id,
+                    file_path=sf.relative_path,
+                    language=sf.language,
+                    commit_sha=sf.commit_sha,
+                    content_hash=sf.content_hash,
+                    size_bytes=sf.size_bytes,
+                )
+            )
+        db.flush()
+
+        # ---- Step 4 & 5: parse symbols and persist ------------------------
         symbol_map: dict[tuple[str, str], str] = {}
         file_symbols: dict[str, list[parser_service.ParsedSymbol]] = {}
         created_symbols: list[CodeSymbol] = []
 
-        for abs_path in py_files:
-            rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
+        for sf in scanned_files:
+            abs_path = sf.absolute_path
+            rel_path = sf.relative_path
             parsed = parser_service.parse_python_file(abs_path)
             file_symbols[abs_path] = parsed
 
@@ -134,7 +154,7 @@ async def index_repository(repo_id: str, db: Session) -> bool:
         repo.status = "indexed"
         repo.updated_at = datetime.utcnow()
         db.commit()
-        logger.info("Repository %s indexed with graph and embeddings successfully", repo_id)
+        logger.info("Repository %s indexed with files, symbols, graph and embeddings successfully", repo_id)
         return True
 
     except Exception as exc:
