@@ -23,6 +23,7 @@ class Repository(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
     branch: Mapped[str] = mapped_column(String(255), nullable=False, default="main")
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     local_path: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     language: Mapped[str] = mapped_column(String(64), nullable=False, default="python")
     status: Mapped[str] = mapped_column(RepositoryStatus, nullable=False, default="pending")

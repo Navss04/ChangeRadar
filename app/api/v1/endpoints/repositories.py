@@ -4,31 +4,40 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.code_symbol import CodeSymbol
+from app.models.dependency import Dependency
 from app.models.repository import Repository
 from app.models.repository_file import RepositoryFile
 from app.schemas.repository import RepositoryCreate, RepositoryList, RepositoryResponse
 from app.services import indexer_service
+from app.services.github_service import parse_repo_info, validate_repo_url
 
 router = APIRouter()
 
 
 def derive_repo_name(url: str) -> str:
     """Extract repository name from GitHub or Git URL."""
-    clean_url = url.strip().rstrip("/")
-    if clean_url.endswith(".git"):
-        clean_url = clean_url[:-4]
-    name = clean_url.split("/")[-1]
-    return name if name else "repository"
+    try:
+        info = parse_repo_info(url)
+        return info["name"]
+    except Exception:
+        clean_url = url.strip().rstrip("/")
+        if clean_url.endswith(".git"):
+            clean_url = clean_url[:-4]
+        name = clean_url.split("/")[-1]
+        return name if name else "repository"
 
 
 @router.post("", response_model=RepositoryResponse, status_code=status.HTTP_201_CREATED)
 def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
     """Register a new repository with GitHub URL and branch."""
-    repo_name = body.name.strip() if body.name and body.name.strip() else derive_repo_name(body.url)
+    validated_url = validate_repo_url(body.url)
+    info = parse_repo_info(validated_url)
+    repo_name = body.name.strip() if body.name and body.name.strip() else info["name"]
 
     repo = Repository(
         name=repo_name,
-        url=body.url.strip(),
+        url=validated_url,
         branch=body.branch.strip() if body.branch else "main",
         user_id=body.user_id,
     )
@@ -80,6 +89,85 @@ def list_repository_files(repo_id: str, db: Session = Depends(get_db)) -> Dict[s
             }
             for f in files
         ],
+    }
+
+
+@router.get("/{repo_id}/summary")
+def get_repository_summary(repo_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Retrieve indexing summary metrics, counts, and top symbols for a repository."""
+    repo = db.query(Repository).filter(Repository.id == repo_id).first()
+    if not repo:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Repository '{repo_id}' not found",
+        )
+
+    files_count = db.query(RepositoryFile).filter(RepositoryFile.repository_id == repo_id).count()
+    functions_count = (
+        db.query(CodeSymbol)
+        .filter(
+            CodeSymbol.repository_id == repo_id,
+            CodeSymbol.symbol_type.in_(["function", "method"]),
+        )
+        .count()
+    )
+    classes_count = (
+        db.query(CodeSymbol)
+        .filter(
+            CodeSymbol.repository_id == repo_id,
+            CodeSymbol.symbol_type == "class",
+        )
+        .count()
+    )
+    dependencies_count = db.query(Dependency).filter(Dependency.repository_id == repo_id).count()
+
+    top_functions = [
+        s.symbol_name
+        for s in db.query(CodeSymbol)
+        .filter(
+            CodeSymbol.repository_id == repo_id,
+            CodeSymbol.symbol_type.in_(["function", "method"]),
+        )
+        .limit(10)
+        .all()
+    ]
+
+    top_classes = [
+        s.symbol_name
+        for s in db.query(CodeSymbol)
+        .filter(
+            CodeSymbol.repository_id == repo_id,
+            CodeSymbol.symbol_type == "class",
+        )
+        .limit(10)
+        .all()
+    ]
+
+    test_files = [
+        f.file_path
+        for f in db.query(RepositoryFile)
+        .filter(
+            RepositoryFile.repository_id == repo_id,
+            RepositoryFile.file_path.like("%test%"),
+        )
+        .limit(10)
+        .all()
+    ]
+
+    return {
+        "repository_id": repo.id,
+        "name": repo.name,
+        "url": repo.url,
+        "branch": repo.branch,
+        "commit_sha": repo.commit_sha,
+        "status": repo.status,
+        "files_count": files_count,
+        "functions_count": functions_count,
+        "classes_count": classes_count,
+        "dependencies_count": dependencies_count,
+        "top_functions": top_functions,
+        "top_classes": top_classes,
+        "test_files": test_files,
     }
 
 

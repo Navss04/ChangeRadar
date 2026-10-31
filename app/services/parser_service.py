@@ -49,7 +49,8 @@ def _get_source(source_lines: list[str], node: ast.AST) -> str:
 def parse_python_file(file_path: str) -> list[ParsedSymbol]:
     """Parse a Python file and return a list of ParsedSymbol objects.
 
-    Extracts module-level functions, classes (and their methods), and imports.
+    Recursively extracts functions, classes, methods, inner/nested functions,
+    nested classes, and imports. Robust to syntax and encoding errors.
     """
     try:
         with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -60,88 +61,81 @@ def parse_python_file(file_path: str) -> list[ParsedSymbol]:
 
     try:
         tree = ast.parse(source, filename=file_path)
-    except SyntaxError as exc:
-        logger.warning("Syntax error in %s: %s", file_path, exc)
+    except (SyntaxError, ValueError) as exc:
+        logger.warning("Syntax or parse error in %s: %s", file_path, exc)
         return []
 
     source_lines = source.splitlines(keepends=True)
     symbols: list[ParsedSymbol] = []
 
-    for node in ast.iter_child_nodes(tree):
-        # ---- Imports -------------------------------------------------------
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                symbols.append(
-                    ParsedSymbol(
-                        name=alias.name,
-                        symbol_type="import",
-                        start_line=node.lineno,
-                        end_line=node.end_lineno or node.lineno,
-                        signature=None,
-                        docstring=None,
-                        source_code=_get_source(source_lines, node),
-                    )
-                )
-
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            for alias in node.names:
-                full_name = f"{module}.{alias.name}" if module else alias.name
-                symbols.append(
-                    ParsedSymbol(
-                        name=full_name,
-                        symbol_type="import",
-                        start_line=node.lineno,
-                        end_line=node.end_lineno or node.lineno,
-                        signature=None,
-                        docstring=None,
-                        source_code=_get_source(source_lines, node),
-                    )
-                )
-
-        # ---- Module-level functions ----------------------------------------
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            symbols.append(
-                ParsedSymbol(
-                    name=node.name,
-                    symbol_type="function",
-                    start_line=node.lineno,
-                    end_line=node.end_lineno or node.lineno,
-                    signature=_build_signature(node),
-                    docstring=ast.get_docstring(node),
-                    source_code=_get_source(source_lines, node),
-                )
-            )
-
-        # ---- Classes (+ their methods) ------------------------------------
-        elif isinstance(node, ast.ClassDef):
-            symbols.append(
-                ParsedSymbol(
-                    name=node.name,
-                    symbol_type="class",
-                    start_line=node.lineno,
-                    end_line=node.end_lineno or node.lineno,
-                    signature=f"class {node.name}",
-                    docstring=ast.get_docstring(node),
-                    source_code=_get_source(source_lines, node),
-                )
-            )
-            # Walk into class body for methods
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    def walk_scope(parent_node: ast.AST, current_class: str | None = None) -> None:
+        for node in ast.iter_child_nodes(parent_node):
+            # ---- Imports ---------------------------------------------------
+            if isinstance(node, ast.Import):
+                for alias in node.names:
                     symbols.append(
                         ParsedSymbol(
-                            name=child.name,
-                            symbol_type="method",
-                            start_line=child.lineno,
-                            end_line=child.end_lineno or child.lineno,
-                            signature=_build_signature(child),
-                            docstring=ast.get_docstring(child),
-                            source_code=_get_source(source_lines, child),
-                            parent_class=node.name,
+                            name=alias.name,
+                            symbol_type="import",
+                            start_line=node.lineno,
+                            end_line=node.end_lineno or node.lineno,
+                            signature=None,
+                            docstring=None,
+                            source_code=_get_source(source_lines, node),
                         )
                     )
 
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                for alias in node.names:
+                    full_name = f"{module}.{alias.name}" if module else alias.name
+                    symbols.append(
+                        ParsedSymbol(
+                            name=full_name,
+                            symbol_type="import",
+                            start_line=node.lineno,
+                            end_line=node.end_lineno or node.lineno,
+                            signature=None,
+                            docstring=None,
+                            source_code=_get_source(source_lines, node),
+                        )
+                    )
+
+            # ---- Classes (and nested classes) ------------------------------
+            elif isinstance(node, ast.ClassDef):
+                full_cls_name = f"{current_class}.{node.name}" if current_class else node.name
+                symbols.append(
+                    ParsedSymbol(
+                        name=node.name,
+                        symbol_type="class",
+                        start_line=node.lineno,
+                        end_line=node.end_lineno or node.lineno,
+                        signature=f"class {node.name}",
+                        docstring=ast.get_docstring(node),
+                        source_code=_get_source(source_lines, node),
+                        parent_class=current_class,
+                    )
+                )
+                walk_scope(node, current_class=full_cls_name)
+
+            # ---- Functions and Methods (including nested) ------------------
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                sym_type = "method" if current_class else "function"
+                symbols.append(
+                    ParsedSymbol(
+                        name=node.name,
+                        symbol_type=sym_type,
+                        start_line=node.lineno,
+                        end_line=node.end_lineno or node.lineno,
+                        signature=_build_signature(node),
+                        docstring=ast.get_docstring(node),
+                        source_code=_get_source(source_lines, node),
+                        parent_class=current_class,
+                    )
+                )
+                walk_scope(node, current_class=current_class)
+
+    walk_scope(tree)
     return symbols
 
 

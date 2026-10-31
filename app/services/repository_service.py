@@ -52,6 +52,22 @@ class RepositoryService:
         dest_dir = self.get_repo_workspace_path(repo_id)
 
         try:
+            if os.path.isdir(repo_url):
+                # Local repository directory (e.g. test fixtures or local workspaces)
+                if str(Path(repo_url).resolve()) != str(dest_dir.resolve()):
+                    if not (dest_dir / ".git").is_dir():
+                        shutil.copytree(repo_url, dest_dir, dirs_exist_ok=True)
+                repo = git.Repo(str(dest_dir))
+                commit_sha = repo.head.commit.hexsha
+                active_branch = repo.active_branch.name if not repo.head.is_detached else branch
+                total_size = sum(f.stat().st_size for f in dest_dir.rglob("*") if f.is_file())
+                return {
+                    "local_path": str(dest_dir),
+                    "commit_sha": commit_sha,
+                    "branch": active_branch,
+                    "size_bytes": total_size,
+                }
+
             if (dest_dir / ".git").is_dir():
                 logger.info("Repository exists at %s; fetching updates for branch %s", dest_dir, branch)
                 repo = git.Repo(str(dest_dir))
@@ -64,6 +80,8 @@ class RepositoryService:
                     # If branch checkout fails, stay on current HEAD
                     pass
             else:
+                if dest_dir.exists():
+                    shutil.rmtree(dest_dir, ignore_errors=True)
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 logger.info("Cloning %s (branch %s) to %s", repo_url, branch, dest_dir)
                 try:
@@ -74,12 +92,18 @@ class RepositoryService:
                         depth=50,  # Shallow clone with history for diff analysis
                     )
                 except git.exc.GitCommandError:
-                    # Fallback to cloning default branch without explicit branch flag
-                    repo = git.Repo.clone_from(
-                        url=repo_url,
-                        to_path=str(dest_dir),
-                        depth=50,
-                    )
+                    try:
+                        repo = git.Repo.clone_from(
+                            url=repo_url,
+                            to_path=str(dest_dir),
+                            branch=branch,
+                        )
+                    except git.exc.GitCommandError:
+                        # Fallback to cloning default branch without explicit branch flag
+                        repo = git.Repo.clone_from(
+                            url=repo_url,
+                            to_path=str(dest_dir),
+                        )
 
             # Retrieve commit SHA
             commit_sha = repo.head.commit.hexsha

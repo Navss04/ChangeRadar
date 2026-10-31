@@ -413,6 +413,7 @@
       const statusBar = document.getElementById('ingest-status-bar');
       const statusText = document.getElementById('ingest-status-text');
       const detailsText = document.getElementById('ingest-details-text');
+      const spinner = document.getElementById('ingest-spinner');
 
       const url = urlInput.value.trim();
       const branch = branchInput.value.trim() || 'main';
@@ -425,6 +426,8 @@
       btn.disabled = true;
       btn.innerHTML = `<span>⏳ Ingesting...</span>`;
       statusBar.classList.remove('hidden');
+      if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+      statusText.className = 'text-slate-300 font-medium';
       statusText.innerText = "Registering repository in database...";
       detailsText.innerText = url;
 
@@ -442,20 +445,120 @@
         }
 
         const repoData = await res.json();
-        statusText.innerText = `Registered: ${repoData.name} (ID: ${repoData.id.slice(0, 8)}...). Starting indexer...`;
+        statusText.innerText = `Registered: ${repoData.name} (${repoData.branch}). Triggering indexer...`;
 
         // Step 2: Trigger Indexing
         const indexRes = await fetch(`/api/v1/repositories/${repoData.id}/index`, { method: 'POST' });
-        if (indexRes.ok) {
-          statusText.innerText = `Indexing triggered for ${repoData.name} (${repoData.branch}). Scanning Python files & symbols...`;
-          detailsText.innerText = `Status: ${repoData.status}`;
+        if (!indexRes.ok) {
+          const err = await indexRes.json();
+          throw new Error(err.detail || "Trigger indexing failed");
+        }
+
+        statusText.innerText = `Indexing ${repoData.name}... scanning Python files & symbols...`;
+
+        // Step 3: Poll for summary
+        let attempts = 0;
+        const maxAttempts = 30;
+        while (attempts < maxAttempts) {
+          await new Promise(r => setTimeout(r, 1000));
+          attempts++;
+
+          const sumRes = await fetch(`/api/v1/repositories/${repoData.id}/summary`);
+          if (sumRes.ok) {
+            const sum = await sumRes.json();
+            if (sum.status === "indexed") {
+              if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-emerald-400';
+              statusText.className = 'text-emerald-400 font-medium';
+              statusText.innerText = `✓ Successfully Indexed: ${sum.name} (${sum.branch}) [${sum.commit_sha ? sum.commit_sha.slice(0, 7) : 'HEAD'}]`;
+              detailsText.innerText = `${sum.files_count} files · ${sum.functions_count} functions · ${sum.classes_count} classes · ${sum.dependencies_count} deps`;
+
+              // Update Report UI dynamically with actual repository data
+              updateDashboardWithSummary(sum);
+              break;
+            } else if (sum.status === "failed") {
+              throw new Error("Repository indexing failed on backend.");
+            } else {
+              statusText.innerText = `Indexing ${sum.name}... (status: ${sum.status}, attempt ${attempts})`;
+            }
+          }
         }
       } catch (e) {
+        if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-rose-500';
+        statusText.className = 'text-rose-400 font-medium';
         statusText.innerText = `Error: ${e.message}`;
-        statusText.classList.add('text-rose-400');
+        detailsText.innerText = "";
       } finally {
         btn.disabled = false;
         btn.innerHTML = `<span>🚀 Scan & Analyze</span>`;
+      }
+    }
+
+    function updateDashboardWithSummary(sum) {
+      const titleEl = document.getElementById('report-mod-name');
+      const locEl = document.getElementById('report-mod-location');
+      const subtitleEl = document.querySelector('#tab-report .text-slate-400');
+      if (subtitleEl) {
+        subtitleEl.innerText = `Change Impact Report • Repository: ${sum.name} (${sum.branch}) • Commit: ${sum.commit_sha ? sum.commit_sha.slice(0, 7) : 'HEAD'}`;
+      }
+
+      const primarySymbol = (sum.top_functions && sum.top_functions.length > 0)
+        ? sum.top_functions[0]
+        : ((sum.top_classes && sum.top_classes.length > 0) ? sum.top_classes[0] : sum.name);
+
+      if (titleEl) titleEl.innerText = primarySymbol + "()";
+      if (locEl) locEl.innerText = `${sum.name} · ${sum.files_count} Python files indexed · ${sum.functions_count} functions · ${sum.classes_count} classes`;
+
+      const container = document.getElementById('affected-list-container');
+      if (container) {
+        if (sum.top_functions && sum.top_functions.length > 1) {
+          let html = '';
+          const items = sum.top_functions.slice(1, 4);
+          items.forEach((fn, idx) => {
+            const risk = idx === 0 ? 'High' : 'Medium';
+            const badgeClass = idx === 0 ? 'badge-high' : 'badge-medium';
+            html += `
+              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono text-sm font-bold text-white">${fn}()</span>
+                  <span class="${badgeClass} text-[11px] font-mono px-2 py-0.5 rounded font-bold">${risk}</span>
+                </div>
+                <p class="text-xs text-slate-400 mt-1">Parsed code symbol from ${sum.name}</p>
+              </div>
+            `;
+          });
+          container.innerHTML = html;
+          const countBadge = document.getElementById('affected-count-badge');
+          if (countBadge) countBadge.innerText = items.length;
+        }
+      }
+
+      const expContainer = document.getElementById('explanation-container');
+      if (expContainer) {
+        expContainer.innerHTML = `
+          <p>
+            Analyzed repository <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">${sum.name}</code> on branch <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">${sum.branch}</code>.
+          </p>
+          <p>
+            ChangeRadar scanned ${sum.files_count} Python files, extracted ${sum.functions_count} functions/methods and ${sum.classes_count} classes, building a graph of ${sum.dependencies_count} dependency edges.
+          </p>
+          <div class="pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
+            Commit SHA: ${sum.commit_sha || 'HEAD'}
+          </div>
+        `;
+      }
+
+      const verContainer = document.getElementById('verification-container');
+      if (verContainer && sum.test_files && sum.test_files.length > 0) {
+        let verHtml = '';
+        sum.test_files.slice(0, 3).forEach(tf => {
+          verHtml += `
+            <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
+              <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
+              <span>Run test suite: <code class="text-brand-light font-mono text-[11px]">${tf}</code></span>
+            </label>
+          `;
+        });
+        verContainer.innerHTML = verHtml;
       }
     }
 

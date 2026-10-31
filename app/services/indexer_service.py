@@ -16,11 +16,12 @@ from app.services import git_service, parser_service
 from app.services.chunking_service import ChunkingService
 from app.services.graph_service import DependencyGraph
 from app.services.indexing_service import IndexingService
+from app.services.repository_service import RepositoryService
 
 logger = logging.getLogger(__name__)
 
 
-async def index_repository(repo_id: str, db: Session) -> bool:
+def index_repository(repo_id: str, db: Session) -> bool:
     """Full indexing pipeline for a repository.
 
     1. Sets repo status to "indexing".
@@ -43,7 +44,21 @@ async def index_repository(repo_id: str, db: Session) -> bool:
         db.commit()
 
         # ---- Step 2: clone / pull -----------------------------------------
-        git_service.clone_repository(repo.url, repo.local_path)
+        repo_service = RepositoryService()
+        if not repo.local_path:
+            repo.local_path = str(repo_service.get_repo_workspace_path(repo.id))
+
+        workspace_info = repo_service.clone_or_update(repo.url, repo.branch, repo.id)
+        current_sha = workspace_info.get("commit_sha")
+
+        # Idempotency check: if already indexed at this commit, skip redundant re-indexing
+        if repo.commit_sha and repo.commit_sha == current_sha and repo.status == "indexed":
+            logger.info("Repository %s already indexed at commit %s. Skipping duplicate.", repo_id, current_sha)
+            return True
+
+        repo.commit_sha = current_sha
+        if workspace_info.get("branch"):
+            repo.branch = workspace_info["branch"]
 
         # ---- Step 3: scan files and record RepositoryFile rows -------------
         scanner = IndexingService()
@@ -62,6 +77,13 @@ async def index_repository(repo_id: str, db: Session) -> bool:
         db.query(CodeSymbol).filter(CodeSymbol.repository_id == repo_id).delete(synchronize_session=False)
         db.flush()
 
+        if not scanned_files:
+            logger.warning("Repository %s contains no Python source files.", repo_id)
+            repo.status = "indexed"
+            repo.updated_at = datetime.utcnow()
+            db.commit()
+            return True
+
         # Save RepositoryFile rows
         for sf in scanned_files:
             db.add(
@@ -69,7 +91,7 @@ async def index_repository(repo_id: str, db: Session) -> bool:
                     repository_id=repo_id,
                     file_path=sf.relative_path,
                     language=sf.language,
-                    commit_sha=sf.commit_sha,
+                    commit_sha=sf.commit_sha or current_sha,
                     content_hash=sf.content_hash,
                     size_bytes=sf.size_bytes,
                 )

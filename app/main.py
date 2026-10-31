@@ -3,11 +3,19 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.api.v1.router import router as v1_router
+from app.core.exceptions import (
+    BranchNotFoundError,
+    ChangeRadarException,
+    CloneError,
+    InvalidRepositoryURLError,
+    RemoteRepositoryNotFoundError,
+    RepositoryNotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,3 +54,57 @@ def get_dashboard():
 
 
 app.include_router(v1_router, prefix="/api/v1")
+
+
+@app.exception_handler(InvalidRepositoryURLError)
+async def invalid_repo_url_handler(request: Request, exc: InvalidRepositoryURLError):
+    logger.warning("Invalid repository URL: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"detail": exc.message, "error_type": "InvalidRepositoryURL"},
+    )
+
+
+@app.exception_handler(RemoteRepositoryNotFoundError)
+async def remote_repo_not_found_handler(request: Request, exc: RemoteRepositoryNotFoundError):
+    logger.warning("Remote repository not found: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": exc.message, "error_type": "RemoteRepositoryNotFound"},
+    )
+
+
+@app.exception_handler(BranchNotFoundError)
+async def branch_not_found_handler(request: Request, exc: BranchNotFoundError):
+    logger.warning("Branch not found: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": exc.message, "error_type": "BranchNotFound"},
+    )
+
+
+@app.exception_handler(CloneError)
+async def clone_error_handler(request: Request, exc: CloneError):
+    logger.error("Clone error: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        content={"detail": exc.message, "error_type": "CloneError"},
+    )
+
+
+@app.exception_handler(RepositoryNotFoundError)
+async def repo_not_found_handler(request: Request, exc: RepositoryNotFoundError):
+    logger.warning("Repository not found: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": exc.message, "error_type": "RepositoryNotFound"},
+    )
+
+
+@app.exception_handler(ChangeRadarException)
+async def generic_changeradar_handler(request: Request, exc: ChangeRadarException):
+    logger.error("ChangeRadar application error: %s", exc.message)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"detail": exc.message, "error_type": "ApplicationError"},
+    )

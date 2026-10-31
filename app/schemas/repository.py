@@ -16,6 +16,7 @@ class RepositoryResponse(BaseModel):
     name: str
     url: str
     branch: str = "main"
+    commit_sha: Optional[str] = None
     user_id: Optional[str] = None
     local_path: Optional[str] = None
     language: str

@@ -48,5 +48,8 @@ coverage.xml
 .DS_Store
 Thumbs.db
 
+# Storage
+storage/
+
 # Alembic
 alembic/versions/

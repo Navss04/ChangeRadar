@@ -5,19 +5,17 @@ import logging
 import re
 from urllib.parse import urlparse
 
-from app.core.exceptions import ChangeRadarException
+import git
 
-logger = logging.getLogger(__name__)
-
-# Standard GitHub / Git repository URL patterns
-GITHUB_URL_REGEX = re.compile(
-    r"^(https?://)?(www\.)?(github\.com|gitlab\.com|bitbucket\.org)/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)(\.git)?/?$"
+from app.core.exceptions import (
+    BranchNotFoundError,
+    ChangeRadarException,
+    CloneError,
+    InvalidRepositoryURLError,
+    RemoteRepositoryNotFoundError,
 )
 
-
-class InvalidRepositoryURLError(ChangeRadarException):
-    """Raised when an invalid or insecure repository URL is provided."""
-    pass
+logger = logging.getLogger(__name__)
 
 
 def is_private_or_local_host(hostname: str) -> bool:
@@ -90,3 +88,77 @@ def parse_repo_info(url: str) -> dict:
         "name": repo_name,
         "host": parsed.netloc,
     }
+
+
+def inspect_remote_repository(repo_url: str, requested_branch: str | None = None) -> tuple[str, str]:
+    """Inspect a remote or local git repository to discover branch and commit SHA.
+
+    Returns:
+        tuple[str, str]: (resolved_branch_name, commit_sha)
+
+    Raises:
+        InvalidRepositoryURLError: If the URL format is invalid.
+        RemoteRepositoryNotFoundError: If the repository cannot be found or accessed.
+        BranchNotFoundError: If requested_branch does not exist on the remote repository.
+        CloneError: On unexpected git remote errors.
+    """
+    import os
+
+    # Local repo fixture support for offline testing
+    if os.path.isdir(repo_url):
+        try:
+            repo = git.Repo(repo_url)
+            heads = {b.name: b.commit.hexsha for b in repo.branches}
+            if requested_branch:
+                if requested_branch in heads:
+                    return (requested_branch, heads[requested_branch])
+                raise BranchNotFoundError(requested_branch, repo_url)
+            active_branch = repo.active_branch.name if not repo.head.is_detached else "main"
+            return (active_branch, repo.head.commit.hexsha)
+        except BranchNotFoundError:
+            raise
+        except Exception as exc:
+            raise RemoteRepositoryNotFoundError(repo_url) from exc
+
+    validated_url = validate_repo_url(repo_url)
+    g = git.cmd.Git()
+    try:
+        raw_output = g.ls_remote(validated_url)
+    except git.exc.GitCommandError as exc:
+        msg = str(exc).lower()
+        if any(err in msg for err in ["not found", "repository not found", "could not read username", "authentication failed", "fatal: repository"]):
+            raise RemoteRepositoryNotFoundError(repo_url) from exc
+        raise CloneError(f"Failed to query remote repository '{repo_url}': {exc}") from exc
+
+    heads: dict[str, str] = {}
+    head_sha: str | None = None
+
+    for line in raw_output.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            sha, ref = parts[0], parts[1]
+            if ref == "HEAD":
+                head_sha = sha
+            elif ref.startswith("refs/heads/"):
+                b_name = ref.removeprefix("refs/heads/")
+                heads[b_name] = sha
+
+    if requested_branch:
+        if requested_branch in heads:
+            return (requested_branch, heads[requested_branch])
+        raise BranchNotFoundError(requested_branch, repo_url)
+
+    if head_sha:
+        for b_name, b_sha in heads.items():
+            if b_sha == head_sha:
+                return (b_name, head_sha)
+        # Fallback to standard names if matching sha not found
+        default_branch = "main" if "main" in heads else ("master" if "master" in heads else next(iter(heads.keys()), "main"))
+        return (default_branch, head_sha)
+
+    if heads:
+        default_branch = "main" if "main" in heads else ("master" if "master" in heads else next(iter(heads.keys())))
+        return (default_branch, heads[default_branch])
+
+    raise RemoteRepositoryNotFoundError(repo_url)
+
