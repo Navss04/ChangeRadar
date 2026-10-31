@@ -1,10 +1,11 @@
-from typing import List
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.repository import Repository
+from app.models.repository_file import RepositoryFile
 from app.schemas.repository import RepositoryCreate, RepositoryList, RepositoryResponse
 from app.services import indexer_service
 
@@ -54,6 +55,32 @@ def get_repository(repo_id: str, db: Session = Depends(get_db)):
             detail=f"Repository '{repo_id}' not found",
         )
     return repo
+
+
+@router.get("/{repo_id}/files")
+def list_repository_files(repo_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Retrieve all indexed files for a repository."""
+    repo = db.query(Repository).filter(Repository.id == repo_id).first()
+    if not repo:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Repository '{repo_id}' not found",
+        )
+    files = db.query(RepositoryFile).filter(RepositoryFile.repository_id == repo_id).all()
+    return {
+        "repository_id": repo_id,
+        "name": repo.name,
+        "total_files": len(files),
+        "files": [
+            {
+                "file_path": f.file_path,
+                "language": f.language,
+                "commit_sha": f.commit_sha,
+                "size_bytes": f.size_bytes,
+            }
+            for f in files
+        ],
+    }
 
 
 @router.delete("/{repo_id}", status_code=status.HTTP_204_NO_CONTENT)
