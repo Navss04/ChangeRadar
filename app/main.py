@@ -16,6 +16,7 @@ from app.core.exceptions import (
     RemoteRepositoryNotFoundError,
     RepositoryNotFoundError,
 )
+from app.database import init_db
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,8 @@ TEMPLATE_PATH = Path(__file__).parent / "templates" / "dashboard.html"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("ChangeRadar API starting up")
+    init_db()
+    logger.info("Database tables initialised")
     yield
     logger.info("ChangeRadar API shutting down")
 

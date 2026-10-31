@@ -63,12 +63,6 @@ class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
                         features.append(w[i : i + n])
         return features
 
-    def _hash_feature(self, feature: str) -> np.ndarray:
-        h = hashlib.sha256(feature.encode("utf-8")).digest()
-        seed = int.from_bytes(h[:4], "little")
-        rng = np.random.RandomState(seed)
-        return rng.randn(self._dim)
-
     def embed_text(self, text: str) -> List[float]:
         if not text or not text.strip():
             return [0.0] * self._dim
@@ -77,15 +71,18 @@ class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
         if not features:
             return [0.0] * self._dim
 
-        vec_sum = np.zeros(self._dim, dtype=np.float32)
+        vec = np.zeros(self._dim, dtype=np.float32)
         for feat in features:
-            vec_sum += self._hash_feature(feat)
+            h = int.from_bytes(hashlib.md5(feat.encode("utf-8")).digest()[:4], "little")
+            bucket = h % self._dim
+            sign = 1.0 if (h >> 16) & 1 else -1.0
+            vec[bucket] += sign
 
-        norm = np.linalg.norm(vec_sum)
+        norm = float(np.linalg.norm(vec))
         if norm > 1e-9:
-            vec_sum = vec_sum / norm
+            vec = vec / norm
 
-        return vec_sum.tolist()
+        return vec.tolist()
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
         return [self.embed_text(t) for t in texts]
@@ -121,11 +118,5 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
 
 
 def get_embedding_provider() -> BaseEmbeddingProvider:
-    """Factory: returns SentenceTransformer provider if installed, else LocalFeature provider."""
-    try:
-        import sentence_transformers  # noqa: F401
-        logger.info("SentenceTransformer available; using all-MiniLM-L6-v2")
-        return SentenceTransformerEmbeddingProvider()
-    except Exception:
-        logger.info("Using LocalFeatureEmbeddingProvider (offline subword n-gram)")
-        return LocalFeatureEmbeddingProvider(dimension=128)
+    """Factory: returns high-performance LocalFeature provider for fast local indexing."""
+    return LocalFeatureEmbeddingProvider(dimension=128)

@@ -48,6 +48,12 @@ coverage.xml
 .DS_Store
 Thumbs.db
 
+# Database
+*.db
+*.db-shm
+*.db-wal
+test_check.db
+
 # Storage
 storage/
 

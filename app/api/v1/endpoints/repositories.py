@@ -197,5 +197,5 @@ def trigger_indexing(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Repository '{repo_id}' not found",
         )
-    background_tasks.add_task(indexer_service.index_repository, repo_id, db)
+    background_tasks.add_task(indexer_service.index_repository, repo_id)
     return {"message": "Indexing started", "repo_id": repo_id}

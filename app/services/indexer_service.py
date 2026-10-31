@@ -2,11 +2,13 @@
 
 import logging
 import os
+import uuid
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ChangeRadarException
+from app.database import SessionLocal
 from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
 from app.models.dependency import Dependency
@@ -21,8 +23,11 @@ from app.services.repository_service import RepositoryService
 logger = logging.getLogger(__name__)
 
 
-def index_repository(repo_id: str, db: Session) -> bool:
+def index_repository(repo_id: str, db: Session | None = None) -> bool:
     """Full indexing pipeline for a repository.
+
+    Creates its own database session so it is safe to run in a BackgroundTask
+    (the request's db session is closed before the background task runs).
 
     1. Sets repo status to "indexing".
     2. Clones (or pulls) the repository.
@@ -34,6 +39,20 @@ def index_repository(repo_id: str, db: Session) -> bool:
 
     Returns True on success. On failure sets status to "failed" and re-raises.
     """
+    # Always open a fresh session owned by this function
+    _own_session = db is None
+    if _own_session:
+        db = SessionLocal()
+
+    try:
+        return _run_indexing(repo_id, db)
+    finally:
+        if _own_session:
+            db.close()
+
+
+def _run_indexing(repo_id: str, db: Session) -> bool:
+    """Internal indexing logic using the provided database session."""
     repo: Repository | None = db.query(Repository).filter(Repository.id == repo_id).first()
     if repo is None:
         raise ChangeRadarException(f"Repository '{repo_id}' not found")
@@ -102,6 +121,7 @@ def index_repository(repo_id: str, db: Session) -> bool:
         symbol_map: dict[tuple[str, str], str] = {}
         file_symbols: dict[str, list[parser_service.ParsedSymbol]] = {}
         created_symbols: list[CodeSymbol] = []
+        name_to_ids: dict[str, list[str]] = {}
 
         for sf in scanned_files:
             abs_path = sf.absolute_path
@@ -110,7 +130,9 @@ def index_repository(repo_id: str, db: Session) -> bool:
             file_symbols[abs_path] = parsed
 
             for sym in parsed:
+                sym_id = str(uuid.uuid4())
                 cs = CodeSymbol(
+                    id=sym_id,
                     repository_id=repo_id,
                     file_path=rel_path,
                     symbol_name=sym.name,
@@ -122,9 +144,10 @@ def index_repository(repo_id: str, db: Session) -> bool:
                     source_code=sym.source_code,
                 )
                 db.add(cs)
-                db.flush()
-                symbol_map[(rel_path, sym.name)] = cs.id
+                symbol_map[(rel_path, sym.name)] = sym_id
+                name_to_ids.setdefault(sym.name, []).append(sym_id)
                 created_symbols.append(cs)
+        db.flush()
 
         # ---- Step 6: build dependency graph -------------------------------
         graph = DependencyGraph()
@@ -133,6 +156,7 @@ def index_repository(repo_id: str, db: Session) -> bool:
 
         for abs_path, parsed in file_symbols.items():
             rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
+            calls_in_file = parser_service.extract_all_calls_in_file(abs_path)
             for sym in parsed:
                 if sym.symbol_type not in ("function", "method"):
                     continue
@@ -140,23 +164,23 @@ def index_repository(repo_id: str, db: Session) -> bool:
                 if caller_id is None:
                     continue
 
-                calls = parser_service.extract_function_calls(abs_path, sym.name)
+                calls = calls_in_file.get(sym.name, [])
                 for called_name in calls:
-                    callee_id: str | None = None
-                    for (_, sname), sid in symbol_map.items():
-                        if sname == called_name:
-                            callee_id = sid
-                            break
-
-                    if callee_id and callee_id != caller_id:
-                        graph.add_dependency(caller_id, callee_id, "calls")
-                        dep = Dependency(
-                            repository_id=repo_id,
-                            caller_id=caller_id,
-                            callee_id=callee_id,
-                            dependency_type="calls",
-                        )
-                        db.add(dep)
+                    candidates = name_to_ids.get(called_name)
+                    if candidates:
+                        for callee_id in candidates:
+                            if callee_id != caller_id:
+                                graph.add_dependency(caller_id, callee_id, "calls")
+                                dep = Dependency(
+                                    id=str(uuid.uuid4()),
+                                    repository_id=repo_id,
+                                    caller_id=caller_id,
+                                    callee_id=callee_id,
+                                    dependency_type="calls",
+                                )
+                                db.add(dep)
+                                break
+        db.flush()
 
         # ---- Step 7: Chunking & Vector Embeddings -------------------------
         logger.info("Generating semantic embeddings for %d code symbols", len(created_symbols))
@@ -165,12 +189,14 @@ def index_repository(repo_id: str, db: Session) -> bool:
             chunks = chunker.chunk_symbol(cs)
             for ch in chunks:
                 code_chunk = CodeChunk(
+                    id=str(uuid.uuid4()),
                     symbol_id=cs.id,
                     chunk_text=ch.chunk_text,
                     chunk_index=ch.chunk_index,
                     embedding=ch.embedding,
                 )
                 db.add(code_chunk)
+        db.flush()
 
         # ---- Step 8: finalize ---------------------------------------------
         repo.status = "indexed"
@@ -182,9 +208,12 @@ def index_repository(repo_id: str, db: Session) -> bool:
     except Exception as exc:
         logger.exception("Indexing failed for repo %s: %s", repo_id, exc)
         try:
-            repo.status = "failed"
-            repo.updated_at = datetime.utcnow()
-            db.commit()
+            db.rollback()
+            fail_repo = db.query(Repository).filter(Repository.id == repo_id).first()
+            if fail_repo:
+                fail_repo.status = "failed"
+                fail_repo.updated_at = datetime.utcnow()
+                db.commit()
         except Exception:
             db.rollback()
         raise

@@ -139,6 +139,42 @@ def parse_python_file(file_path: str) -> list[ParsedSymbol]:
     return symbols
 
 
+def extract_all_calls_in_file(file_path: str) -> dict[str, list[str]]:
+    """Return a mapping of function_name -> list of called function names for all functions in file."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+            source = fh.read()
+    except OSError as exc:
+        logger.warning("Cannot read %s: %s", file_path, exc)
+        return {}
+
+    try:
+        tree = ast.parse(source, filename=file_path)
+    except (SyntaxError, ValueError) as exc:
+        logger.warning("Syntax error in %s: %s", file_path, exc)
+        return {}
+
+    all_calls: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            called: list[str] = []
+            seen: set[str] = set()
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call):
+                    func = child.func
+                    name = None
+                    if isinstance(func, ast.Name):
+                        name = func.id
+                    elif isinstance(func, ast.Attribute):
+                        name = func.attr
+                    if name and name not in seen:
+                        seen.add(name)
+                        called.append(name)
+            all_calls[node.name] = called
+
+    return all_calls
+
+
 def extract_function_calls(file_path: str, function_name: str) -> list[str]:
     """Return a deduplicated list of function names called inside *function_name*.
 
@@ -146,45 +182,4 @@ def extract_function_calls(file_path: str, function_name: str) -> list[str]:
     included; the attribute form returns only the attribute name, not the
     object (e.g. ``obj.method()`` → ``"method"``).
     """
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-            source = fh.read()
-    except OSError as exc:
-        logger.warning("Cannot read %s: %s", file_path, exc)
-        return []
-
-    try:
-        tree = ast.parse(source, filename=file_path)
-    except SyntaxError as exc:
-        logger.warning("Syntax error in %s: %s", file_path, exc)
-        return []
-
-    # Find the target function in the top-level nodes (or inside classes)
-    target_node: Optional[ast.FunctionDef | ast.AsyncFunctionDef] = None
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name == function_name:
-                target_node = node
-                break
-
-    if target_node is None:
-        logger.debug("Function '%s' not found in %s", function_name, file_path)
-        return []
-
-    called_names: list[str] = []
-    for node in ast.walk(target_node):
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Name):
-                called_names.append(func.id)
-            elif isinstance(func, ast.Attribute):
-                called_names.append(func.attr)
-
-    # Deduplicate while preserving order
-    seen: set[str] = set()
-    unique: list[str] = []
-    for name in called_names:
-        if name not in seen:
-            seen.add(name)
-            unique.append(name)
-    return unique
+    return extract_all_calls_in_file(file_path).get(function_name, [])
