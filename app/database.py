@@ -43,5 +43,30 @@ def get_db():
 
 
 def init_db():
-    """Create all tables in the database. Safe to call multiple times."""
+    """Create all tables in the database and ensure columns are up-to-date."""
+    from sqlalchemy import text
+
     Base.metadata.create_all(bind=engine)
+
+    if settings.DATABASE_URL.startswith("sqlite"):
+        try:
+            with engine.connect() as conn:
+                existing_cols = [
+                    row[1]
+                    for row in conn.execute(text("PRAGMA table_info(repositories)")).fetchall()
+                ]
+                desired_columns = [
+                    ("owner", "VARCHAR(255)"),
+                    ("files_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("functions_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("classes_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("dependencies_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("last_indexed_at", "DATETIME"),
+                ]
+                for col_name, col_def in desired_columns:
+                    if col_name not in existing_cols:
+                        conn.execute(text(f"ALTER TABLE repositories ADD COLUMN {col_name} {col_def}"))
+                conn.commit()
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("SQLite table column check warning: %s", exc)

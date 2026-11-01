@@ -71,8 +71,11 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         current_sha = workspace_info.get("commit_sha")
 
         # Idempotency check: if already indexed at this commit, skip redundant re-indexing
-        if repo.commit_sha and repo.commit_sha == current_sha and repo.status == "indexed":
+        if repo.commit_sha and repo.commit_sha == current_sha and repo.status == "indexed" and repo.files_count > 0:
             logger.info("Repository %s already indexed at commit %s. Skipping duplicate.", repo_id, current_sha)
+            repo.last_indexed_at = datetime.utcnow()
+            repo.updated_at = datetime.utcnow()
+            db.commit()
             return True
 
         repo.commit_sha = current_sha
@@ -199,10 +202,30 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         db.flush()
 
         # ---- Step 8: finalize ---------------------------------------------
+        if not repo.owner:
+            try:
+                from app.services.github_service import parse_repo_info
+                info = parse_repo_info(repo.url)
+                repo.owner = info.get("owner")
+            except Exception:
+                pass
+
+        repo.files_count = len(scanned_files)
+        repo.functions_count = sum(1 for sym in created_symbols if sym.symbol_type in ("function", "method"))
+        repo.classes_count = sum(1 for sym in created_symbols if sym.symbol_type == "class")
+        repo.dependencies_count = db.query(Dependency).filter(Dependency.repository_id == repo_id).count()
+        repo.last_indexed_at = datetime.utcnow()
         repo.status = "indexed"
         repo.updated_at = datetime.utcnow()
         db.commit()
-        logger.info("Repository %s indexed with files, symbols, graph and embeddings successfully", repo_id)
+        logger.info(
+            "Repository %s indexed with %d files, %d functions, %d classes, %d dependencies successfully",
+            repo_id,
+            repo.files_count,
+            repo.functions_count,
+            repo.classes_count,
+            repo.dependencies_count,
+        )
         return True
 
     except Exception as exc:

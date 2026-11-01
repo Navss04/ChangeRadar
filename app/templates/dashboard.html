@@ -381,43 +381,81 @@
 
     async function loadIndexedRepositories(selectId = null) {
       const selectEl = document.getElementById('repo-select');
+      const pill = document.getElementById('repo-status-pill');
+      if (!selectEl) return;
+
+      // Show loading indicator in dropdown and status pill
+      selectEl.innerHTML = '<option value="">⏳ Loading repositories from database...</option>';
+      selectEl.disabled = true;
+      if (pill) {
+        pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-blue-950/80 border border-blue-600/50 text-blue-300';
+        pill.innerText = 'Fetching repositories...';
+      }
+
       try {
         const res = await fetch('/api/v1/repositories');
-        if (!res.ok) return;
-        const repos = await res.json();
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(errData.detail || `Server returned ${res.status}`);
+        }
+        const data = await res.json();
+        const repos = Array.isArray(data) ? data : (data.repositories || []);
         globalRepositories = repos;
 
         selectEl.innerHTML = '';
+        selectEl.disabled = false;
+
+        // Useful empty state
         if (repos.length === 0) {
-          selectEl.innerHTML = '<option value="">No repositories registered yet</option>';
+          selectEl.innerHTML = '<option value="">No repositories registered yet. Ingest one above!</option>';
+          if (pill) {
+            pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-amber-950/80 border border-amber-600/50 text-amber-300';
+            pill.innerText = 'No Repositories';
+          }
           return;
         }
 
+        // Separate indexed from indexing/pending
         const indexed = repos.filter(r => r.status === 'indexed');
-        const listToDisplay = indexed.length > 0 ? indexed : repos;
+        const listToDisplay = repos; // Show all repos, highlighting status
 
         listToDisplay.forEach(r => {
           const opt = document.createElement('option');
           opt.value = r.id;
-          opt.innerText = `${r.name} (${r.branch || 'main'}) [${r.status}]`;
+          const shaText = r.commit_sha ? ` • ${r.commit_sha.slice(0, 7)}` : '';
+          const statusText = r.status ? ` [${r.status.toUpperCase()}]` : '';
+          opt.innerText = `${r.name} (${r.branch || 'main'})${shaText}${statusText}`;
           selectEl.appendChild(opt);
         });
 
-        if (selectId) {
-          selectEl.value = selectId;
-        } else if (listToDisplay.length > 0) {
-          selectEl.value = listToDisplay[0].id;
+        // Auto-select: target selectId, or first indexed repo, or first repo
+        let targetId = selectId;
+        if (!targetId && indexed.length > 0) {
+          targetId = indexed[0].id;
+        } else if (!targetId && repos.length > 0) {
+          targetId = repos[0].id;
+        }
+
+        if (targetId) {
+          selectEl.value = targetId;
         }
 
         onRepoSelected(false);
       } catch (e) {
         console.error('Failed to load repositories', e);
+        selectEl.disabled = false;
+        selectEl.innerHTML = `<option value="">❌ Error loading repositories</option>`;
+        if (pill) {
+          pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-rose-950/80 border border-rose-600/50 text-rose-300';
+          pill.innerText = `Fetch Error: ${e.message}`;
+        }
       }
     }
 
     function onRepoSelected(triggerAnalysis = true) {
       const selectEl = document.getElementById('repo-select');
       const repoId = selectEl.value;
+      const pill = document.getElementById('repo-status-pill');
       if (!repoId) return;
 
       currentSelectedRepoId = repoId;
@@ -425,13 +463,26 @@
       if (found) {
         document.getElementById('repo-url-input').value = found.url || '';
         document.getElementById('repo-branch-input').value = found.branch || 'main';
-        const pill = document.getElementById('repo-status-pill');
+
+        const shaShort = found.commit_sha ? found.commit_sha.slice(0, 7) : 'HEAD';
         if (pill) {
-          pill.innerText = `Selected: ${found.name} (${found.status})`;
+          if (found.status === 'indexed') {
+            pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-600/50 text-emerald-300';
+            pill.innerText = `✓ Selected: ${found.name} (${found.branch}) • ${shaShort} [INDEXED]`;
+          } else {
+            pill.className = 'text-[11px] font-mono px-2 py-0.5 rounded bg-amber-950/80 border border-amber-600/50 text-amber-300';
+            pill.innerText = `Selected: ${found.name} (${found.status}) - indexing required`;
+          }
+        }
+
+        // Prepopulate commit inputs if appropriate
+        if (found.commit_sha) {
+          document.getElementById('head-commit-input').value = 'HEAD';
+          document.getElementById('base-commit-input').value = 'HEAD~1';
         }
       }
 
-      if (triggerAnalysis) {
+      if (triggerAnalysis && found && found.status === 'indexed') {
         runImpactAnalysis();
       }
     }

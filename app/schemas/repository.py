@@ -14,13 +14,19 @@ class RepositoryCreate(BaseModel):
 class RepositoryResponse(BaseModel):
     id: str
     name: str
+    owner: Optional[str] = None
     url: str
     branch: str = "main"
     commit_sha: Optional[str] = None
     user_id: Optional[str] = None
     local_path: Optional[str] = None
-    language: str
+    language: str = "python"
     status: str
+    files_count: int = 0
+    functions_count: int = 0
+    classes_count: int = 0
+    dependencies_count: int = 0
+    last_indexed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

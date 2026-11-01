@@ -30,15 +30,43 @@ def derive_repo_name(url: str) -> str:
 
 @router.post("", response_model=RepositoryResponse, status_code=status.HTTP_201_CREATED)
 def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
-    """Register a new repository with GitHub URL and branch."""
+    """Register a new repository with GitHub URL and branch, avoiding duplicate records."""
+    from datetime import datetime
+    from sqlalchemy import func
+
     validated_url = validate_repo_url(body.url)
     info = parse_repo_info(validated_url)
     repo_name = body.name.strip() if body.name and body.name.strip() else info["name"]
+    branch = body.branch.strip() if body.branch else "main"
+
+    clean_url = validated_url.rstrip("/")
+    base_clean = clean_url[:-4] if clean_url.endswith(".git") else clean_url
+    url_variants = [base_clean, f"{base_clean}.git"]
+
+    existing = (
+        db.query(Repository)
+        .filter(
+            func.lower(Repository.url).in_([u.lower() for u in url_variants]),
+            Repository.branch == branch,
+        )
+        .first()
+    )
+
+    if existing:
+        if body.name and body.name.strip():
+            existing.name = body.name.strip()
+        if not existing.owner:
+            existing.owner = info.get("owner")
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        return existing
 
     repo = Repository(
         name=repo_name,
+        owner=info.get("owner"),
         url=validated_url,
-        branch=body.branch.strip() if body.branch else "main",
+        branch=branch,
         user_id=body.user_id,
     )
     db.add(repo)
@@ -47,11 +75,35 @@ def create_repository(body: RepositoryCreate, db: Session = Depends(get_db)):
     return repo
 
 
-@router.get("", response_model=RepositoryList)
+@router.get("", response_model=List[RepositoryResponse])
 def list_repositories(db: Session = Depends(get_db)):
-    """List all registered repositories."""
+    """List all registered repositories with their current indexing status and metrics."""
     repos = db.query(Repository).order_by(Repository.created_at.desc()).all()
-    return RepositoryList(repositories=repos, total=len(repos))
+    # Deduplicate by canonical (URL, branch) to avoid cluttering dropdown with duplicates
+    seen: set[tuple[str, str]] = set()
+    deduped: list[Repository] = []
+
+    for r in repos:
+        clean_url = r.url.rstrip("/")
+        if clean_url.endswith(".git"):
+            clean_url = clean_url[:-4]
+        key = (clean_url.lower(), r.branch.lower())
+
+        if key not in seen:
+            seen.add(key)
+            if not r.owner and r.url:
+                try:
+                    r.owner = parse_repo_info(r.url)["owner"]
+                except Exception:
+                    pass
+            if r.status == "indexed" and r.files_count == 0:
+                r.files_count = db.query(RepositoryFile).filter(RepositoryFile.repository_id == r.id).count()
+                r.functions_count = db.query(CodeSymbol).filter(CodeSymbol.repository_id == r.id, CodeSymbol.symbol_type.in_(["function", "method"])).count()
+                r.classes_count = db.query(CodeSymbol).filter(CodeSymbol.repository_id == r.id, CodeSymbol.symbol_type == "class").count()
+                r.dependencies_count = db.query(Dependency).filter(Dependency.repository_id == r.id).count()
+            deduped.append(r)
+
+    return deduped
 
 
 @router.get("/{repo_id}", response_model=RepositoryResponse)
