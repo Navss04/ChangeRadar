@@ -159,30 +159,75 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
 
         for abs_path, parsed in file_symbols.items():
             rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
-            calls_in_file = parser_service.extract_all_calls_in_file(abs_path)
+            try:
+                with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
+                    f_content = fh.read()
+                file_analysis = parser_service.extract_imports_and_calls(f_content, filename=abs_path)
+                calls_by_sym = file_analysis["calls_by_symbol"]
+                imports = file_analysis["imports"]
+            except Exception:
+                calls_by_sym = parser_service.extract_all_calls_in_file(abs_path)
+                imports = {}
+
+            seen_edges: set[tuple[str, str]] = set()
+
             for sym in parsed:
                 if sym.symbol_type not in ("function", "method"):
                     continue
-                caller_id = symbol_map.get((rel_path, sym.name))
+                sym_key = f"{sym.parent_class}.{sym.name}" if sym.parent_class else sym.name
+                caller_id = symbol_map.get((rel_path, sym.name)) or symbol_map.get((rel_path, sym_key))
                 if caller_id is None:
                     continue
 
-                calls = calls_in_file.get(sym.name, [])
-                for called_name in calls:
-                    candidates = name_to_ids.get(called_name)
-                    if candidates:
-                        for callee_id in candidates:
-                            if callee_id != caller_id:
-                                graph.add_dependency(caller_id, callee_id, "calls")
-                                dep = Dependency(
-                                    id=str(uuid.uuid4()),
-                                    repository_id=repo_id,
-                                    caller_id=caller_id,
-                                    callee_id=callee_id,
-                                    dependency_type="calls",
-                                )
-                                db.add(dep)
-                                break
+                calls_data = calls_by_sym.get(sym_key) or calls_by_sym.get(sym.name, [])
+                called_names = [c["target"] if isinstance(c, dict) else c for c in calls_data]
+
+                for raw_called in called_names:
+                    if "." in raw_called:
+                        parts = raw_called.split(".")
+                        receiver = parts[0]
+                        called_name = parts[-1]
+                        import_info = imports.get(receiver)
+                    else:
+                        called_name = raw_called
+                        import_info = imports.get(called_name)
+
+                    callee_id = None
+
+                    # 1. Local symbol in the same file
+                    local_id = symbol_map.get((rel_path, called_name))
+                    if local_id and local_id != caller_id:
+                        callee_id = local_id
+
+                    # 2. Match via import
+                    elif import_info:
+                        mod_path = import_info["module"].replace(".", "/")
+                        for (f_p, s_n), c_id in symbol_map.items():
+                            if (mod_path in f_p or f_p.startswith(mod_path)) and (s_n == called_name or s_n == import_info["name"]):
+                                if c_id != caller_id:
+                                    callee_id = c_id
+                                    break
+
+                    # 3. Fallback to candidate list
+                    if not callee_id:
+                        candidates = name_to_ids.get(called_name)
+                        if candidates:
+                            for cand in candidates:
+                                if cand != caller_id:
+                                    callee_id = cand
+                                    break
+
+                    if callee_id and (caller_id, callee_id) not in seen_edges:
+                        seen_edges.add((caller_id, callee_id))
+                        graph.add_dependency(caller_id, callee_id, "calls")
+                        dep = Dependency(
+                            id=str(uuid.uuid4()),
+                            repository_id=repo_id,
+                            caller_id=caller_id,
+                            callee_id=callee_id,
+                            dependency_type="calls",
+                        )
+                        db.add(dep)
         db.flush()
 
         # ---- Step 7: Chunking & Vector Embeddings -------------------------

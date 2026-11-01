@@ -23,9 +23,71 @@ from app.models.repository import Repository
 from app.models.test_result import TestResult
 from app.services import diff_service, git_service, parser_service
 from app.services.graph_service import DependencyGraph
-from app.services.impact_engine import ImpactEngine
+from app.services.impact_engine import ImpactEngine, assess_change_risk
 
 logger = logging.getLogger(__name__)
+
+
+def classify_non_python_file(file_path: str, change_type: str = "modified") -> dict[str, Any]:
+    """Classify non-Python files into CI/CD, dependency, config, container, or doc categories."""
+    p_lower = file_path.lower().replace("\\", "/")
+    basename = p_lower.split("/")[-1]
+
+    if ".github/workflows" in p_lower or "jenkinsfile" in basename or ".gitlab-ci" in basename:
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "ci_cd",
+            "category_label": "CI/CD Pipeline",
+            "risk_level": "medium",
+            "impact_summary": f"Automated workflow pipeline altered ({change_type}).",
+        }
+    elif basename in ("pyproject.toml", "setup.py", "setup.cfg", "pipfile", "pipfile.lock", "poetry.lock") or "requirements" in basename:
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "dependency_manifest",
+            "category_label": "Package Dependencies",
+            "risk_level": "medium",
+            "impact_summary": f"Package dependency declarations or build manifest modified ({change_type}).",
+        }
+    elif basename.startswith("dockerfile") or basename.startswith("docker-compose"):
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "container_infra",
+            "category_label": "Container & Infra",
+            "risk_level": "medium",
+            "impact_summary": f"Container infrastructure or service orchestration recipe modified ({change_type}).",
+        }
+    elif any(p_lower.endswith(ext) for ext in (".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".env")):
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "app_config",
+            "category_label": "Application Config",
+            "risk_level": "medium",
+            "impact_summary": f"Application runtime configuration updated ({change_type}).",
+        }
+    elif any(p_lower.endswith(ext) for ext in (".md", ".rst", ".txt")) or basename in ("license", "notice", "authors"):
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "documentation",
+            "category_label": "Documentation",
+            "risk_level": "low",
+            "impact_summary": "Documentation or informational metadata updated; zero runtime code impact.",
+        }
+    else:
+        return {
+            "file_path": file_path,
+            "change_type": change_type,
+            "category": "other",
+            "category_label": "Static Asset",
+            "risk_level": "low",
+            "impact_summary": f"Non-code asset file modified ({change_type}).",
+        }
+
 
 
 class ChangeAnalysisService:
@@ -72,7 +134,7 @@ class ChangeAnalysisService:
         changes: dict[str, Any],
         db: Session,
     ) -> list[dict[str, Any]]:
-        """Map modified lines, added files, and deleted files to code symbols."""
+        """Map modified lines, added files, and deleted files to code symbols using AST diffing."""
         file_changes = changes["file_changes"]
         detailed_diff = changes["detailed_diff"]
 
@@ -85,17 +147,21 @@ class ChangeAnalysisService:
             .filter(CodeSymbol.repository_id == repo_id)
             .all()
         )
-        symbols_by_file: dict[str, list[CodeSymbol]] = {}
+        symbols_by_file: dict[str, dict[str, CodeSymbol]] = {}
         for s in db_symbols:
             norm_f = s.file_path.replace("\\", "/")
-            symbols_by_file.setdefault(norm_f, []).append(s)
+            symbols_by_file.setdefault(norm_f, {})[s.symbol_name] = s
 
-        # 1. Modified files & Renamed files: match line ranges
-        modified_or_renamed = list(file_changes["modified"])
+        # 1. Modified and Renamed files
+        modified_or_renamed = []
+        for f in file_changes.get("modified", []):
+            modified_or_renamed.append({"new_path": f, "old_path": f})
         for ren in file_changes.get("renamed", []):
-            modified_or_renamed.append(ren["new_path"])
+            modified_or_renamed.append(ren)
 
-        for fpath in modified_or_renamed:
+        for item in modified_or_renamed:
+            fpath = item["new_path"]
+            old_p = item.get("old_path", fpath)
             if not fpath.endswith(".py"):
                 continue
 
@@ -103,91 +169,90 @@ class ChangeAnalysisService:
             new_ranges = diff_info.get("new_line_ranges", []) if diff_info else []
             old_ranges = diff_info.get("old_line_ranges", []) if diff_info else []
 
-            # Check both old and new ranges to ensure matching against DB symbols
-            combined_ranges = new_ranges + [r for r in old_ranges if r not in new_ranges]
-            if not combined_ranges:
-                continue
+            base_content = git_service.get_file_content_at_commit(local_path, base_commit, old_p)
+            head_content = git_service.get_file_content_at_commit(local_path, head_commit, fpath)
 
-            file_syms = symbols_by_file.get(fpath) or symbols_by_file.get(fpath.replace("\\", "/")) or []
+            file_db_syms = symbols_by_file.get(fpath) or symbols_by_file.get(fpath.replace("\\", "/")) or {}
 
-            # If file was not yet in DB, try parsing from head commit
-            if not file_syms:
-                content = git_service.get_file_content_at_commit(local_path, head_commit, fpath)
-                if content:
-                    parsed_list = parser_service.parse_python_source(content, filename=fpath)
-                    matched_parsed = diff_service.match_symbols_to_line_ranges(parsed_list, combined_ranges)
-                    for p in matched_parsed:
-                        sym_id = f"{fpath}::{p.name}"
-                        if sym_id not in seen_sym_ids:
-                            seen_sym_ids.add(sym_id)
-                            modified_symbols.append({
-                                "id": sym_id,
-                                "name": p.name,
-                                "file_path": fpath,
-                                "symbol_type": p.symbol_type,
-                                "change_type": "modified",
-                                "start_line": p.start_line,
-                                "end_line": p.end_line,
-                                "signature": p.signature or "",
-                            })
-                    continue
-
-            matched = diff_service.match_symbols_to_line_ranges(file_syms, combined_ranges)
-            for m in matched:
-                if m.id not in seen_sym_ids:
-                    seen_sym_ids.add(m.id)
-                    modified_symbols.append({
+            if base_content or head_content:
+                diffed = parser_service.diff_python_symbols(
+                    base_source=base_content,
+                    head_source=head_content,
+                    file_path=fpath,
+                    line_ranges=new_ranges,
+                )
+            else:
+                # Fallback to DB symbols matching line ranges (e.g. simulated unit tests)
+                combined_ranges = new_ranges + [r for r in old_ranges if r not in new_ranges]
+                matched = diff_service.match_symbols_to_line_ranges(list(file_db_syms.values()), combined_ranges)
+                diffed = []
+                for m in matched:
+                    diffed.append({
                         "id": m.id,
                         "name": m.symbol_name,
+                        "qualified_name": m.symbol_name,
                         "file_path": m.file_path.replace("\\", "/"),
                         "symbol_type": m.symbol_type,
                         "change_type": "modified",
                         "start_line": m.start_line,
                         "end_line": m.end_line,
                         "signature": m.signature or "",
+                        "signature_changed": False,
+                        "is_public": not m.symbol_name.startswith("_"),
                     })
 
-        # 2. Added files: parse all symbols in the new file
+            for sym in diffed:
+                # Match to existing DB symbol if present
+                matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
+                if matched_db:
+                    sym["id"] = matched_db.id
+                    sym["db_id"] = matched_db.id
+
+                key = sym["id"]
+                if key not in seen_sym_ids:
+                    seen_sym_ids.add(key)
+                    modified_symbols.append(sym)
+
+        # 2. Added files
         for added_file in file_changes.get("added", []):
             if not added_file.endswith(".py"):
                 continue
-            content = git_service.get_file_content_at_commit(local_path, head_commit, added_file)
-            if not content:
+            head_content = git_service.get_file_content_at_commit(local_path, head_commit, added_file)
+            if not head_content:
                 continue
-            parsed_symbols = parser_service.parse_python_source(content, filename=added_file)
-            for p in parsed_symbols:
-                sym_id = f"{added_file}::{p.name}"
-                if sym_id not in seen_sym_ids:
-                    seen_sym_ids.add(sym_id)
-                    modified_symbols.append({
-                        "id": sym_id,
-                        "name": p.name,
-                        "file_path": added_file,
-                        "symbol_type": p.symbol_type,
-                        "change_type": "added",
-                        "start_line": p.start_line,
-                        "end_line": p.end_line,
-                        "signature": p.signature or "",
-                    })
+            diffed = parser_service.diff_python_symbols(
+                base_source=None,
+                head_source=head_content,
+                file_path=added_file,
+                line_ranges=None,
+            )
+            for sym in diffed:
+                key = sym["id"]
+                if key not in seen_sym_ids:
+                    seen_sym_ids.add(key)
+                    modified_symbols.append(sym)
 
-        # 3. Deleted files: all previous symbols from this file in DB
+        # 3. Deleted files
         for del_file in file_changes.get("deleted", []):
             if not del_file.endswith(".py"):
                 continue
-            file_syms = symbols_by_file.get(del_file) or symbols_by_file.get(del_file.replace("\\", "/")) or []
-            for s in file_syms:
-                if s.id not in seen_sym_ids:
-                    seen_sym_ids.add(s.id)
-                    modified_symbols.append({
-                        "id": s.id,
-                        "name": s.symbol_name,
-                        "file_path": s.file_path.replace("\\", "/"),
-                        "symbol_type": s.symbol_type,
-                        "change_type": "deleted",
-                        "start_line": s.start_line,
-                        "end_line": s.end_line,
-                        "signature": s.signature or "",
-                    })
+            base_content = git_service.get_file_content_at_commit(local_path, base_commit, del_file)
+            diffed = parser_service.diff_python_symbols(
+                base_source=base_content,
+                head_source=None,
+                file_path=del_file,
+                line_ranges=None,
+            )
+            file_db_syms = symbols_by_file.get(del_file) or symbols_by_file.get(del_file.replace("\\", "/")) or {}
+            for sym in diffed:
+                matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
+                if matched_db:
+                    sym["id"] = matched_db.id
+                    sym["db_id"] = matched_db.id
+                key = sym["id"]
+                if key not in seen_sym_ids:
+                    seen_sym_ids.add(key)
+                    modified_symbols.append(sym)
 
         return modified_symbols
 
@@ -209,7 +274,19 @@ class ChangeAnalysisService:
         """Perform static dependency traversal, blast-radius risk scoring, and test identification."""
         file_changes = changes["file_changes"]
 
-        # Build Dependency Graph from database
+        # 1. Non-Python configuration changes
+        configuration_changes = [
+            classify_non_python_file(
+                f,
+                "modified" if f in file_changes.get("modified", [])
+                else "added" if f in file_changes.get("added", [])
+                else "deleted" if f in file_changes.get("deleted", [])
+                else "renamed"
+            )
+            for f in file_changes.get("non_python_files", [])
+        ]
+
+        # 2. Build Dependency Graph from database
         all_symbols = (
             db.query(CodeSymbol)
             .filter(CodeSymbol.repository_id == repo.id)
@@ -235,7 +312,7 @@ class ChangeAnalysisService:
         for dep in all_deps:
             graph.add_dependency(dep.caller_id, dep.callee_id, dep.dependency_type)
 
-        # Run ImpactEngine
+        # 3. Run ImpactEngine
         engine_report = self.impact_engine.analyze(
             dependency_graph=graph,
             modified_symbols=modified_symbols,
@@ -246,8 +323,8 @@ class ChangeAnalysisService:
         affected_components = []
         for c in engine_report.affected_components:
             sym_obj = sym_lookup.get(c.symbol_id)
-            start_l = getattr(sym_obj, "start_line", 0) if sym_obj else 0
-            end_l = getattr(sym_obj, "end_line", 0) if sym_obj else 0
+            start_l = getattr(sym_obj, "start_line", 0) if sym_obj else getattr(c, "start_line", 0)
+            end_l = getattr(sym_obj, "end_line", 0) if sym_obj else getattr(c, "end_line", 0)
             is_direct = (c.distance == 1)
 
             affected_components.append({
@@ -257,7 +334,8 @@ class ChangeAnalysisService:
                 "symbol_type": c.symbol_type,
                 "risk_level": c.risk_level,
                 "distance": c.distance,
-                "relationship": "Direct Caller" if is_direct else f"Transitive Caller ({c.distance} hops)",
+                "confidence": getattr(c, "confidence", "confirmed"),
+                "relationship": c.relationship or ("Direct Caller" if is_direct else f"Transitive Caller ({c.distance} hops)"),
                 "call_chain": c.path,
                 "start_line": start_l,
                 "end_line": end_l,
@@ -265,11 +343,11 @@ class ChangeAnalysisService:
                 "is_test": False,
             })
 
-        # Discovered test suites & functions
+        # 4. Discovered test suites & functions
         recommended_tests = []
         seen_test_names: set[str] = set()
 
-        # 1. Tests identified in caller graph traversal
+        # 4a. Confirmed tests identified in caller graph traversal
         for t in engine_report.recommended_tests:
             if t.symbol_name not in seen_test_names:
                 seen_test_names.add(t.symbol_name)
@@ -279,11 +357,14 @@ class ChangeAnalysisService:
                     "file_path": t.file_path.replace("\\", "/"),
                     "distance": t.distance,
                     "risk_level": t.risk_level,
+                    "confidence": "confirmed",
+                    "relationship": t.relationship or "Confirmed Test Call",
                     "source": "call_graph",
+                    "call_chain": t.path,
                     "explanation": f"Calls modified component directly or transitively ({t.distance} hops).",
                 })
 
-        # 2. Test functions in test files modified by the git commit
+        # 4b. Test functions in test files modified by the git commit (heuristic)
         for py_file in file_changes.get("all_python_files", []):
             if "test" in py_file.lower():
                 test_syms = [
@@ -300,11 +381,14 @@ class ChangeAnalysisService:
                             "file_path": py_file,
                             "distance": 1,
                             "risk_level": "high",
+                            "confidence": "heuristic",
+                            "relationship": "Heuristic (Diff Modified)",
                             "source": "commit_diff",
+                            "call_chain": [ts.symbol_name],
                             "explanation": f"Test case updated in commit diff ({py_file}).",
                         })
 
-        # 3. Associated test files for modified non-test modules
+        # 4c. Associated test files for modified non-test modules (heuristic)
         mod_file_basenames = {
             m["file_path"].split("/")[-1].replace(".py", "")
             for m in modified_symbols
@@ -325,44 +409,44 @@ class ChangeAnalysisService:
                         "file_path": mt.file_path.replace("\\", "/"),
                         "distance": 2,
                         "risk_level": "medium",
+                        "confidence": "heuristic",
+                        "relationship": "Heuristic (Module Match)",
                         "source": "module_association",
+                        "call_chain": [mt.symbol_name],
                         "explanation": f"Associated test suite for modified module '{base}'.",
                     })
 
-        # Determine overall risk
-        if any(c["risk_level"] == "high" for c in affected_components):
-            overall_risk = "high"
-        elif any(c["risk_level"] == "medium" for c in affected_components):
-            overall_risk = "medium"
-        elif modified_symbols:
-            overall_risk = "medium"
-        else:
-            overall_risk = "low"
-
-        # Construct summary explanation
-        if not modified_symbols:
-            summary_explanation = (
-                f"No Python code symbol modifications detected between "
-                f"{base_commit} ({base_sha[:7]}) and {head_commit} ({head_sha[:7]})."
-            )
-        else:
-            mod_names = ", ".join(m["name"] for m in modified_symbols[:5])
-            if len(modified_symbols) > 5:
-                mod_names += f" and {len(modified_symbols) - 5} more"
-            direct_count = sum(1 for c in affected_components if c["distance"] == 1)
-            trans_count = sum(1 for c in affected_components if c["distance"] > 1)
-            summary_explanation = (
-                f"Modifications in [{mod_names}] directly affect {direct_count} component(s) "
-                f"and transitively propagate to {trans_count} component(s) across {self.max_depth} hops. "
-                f"Identified {len(recommended_tests)} relevant verification test(s)."
-            )
+        # 5. Multi-factor Explainable Risk Assessment
+        risk_data = assess_change_risk(
+            modified_symbols=modified_symbols,
+            affected_components=affected_components,
+            configuration_changes=configuration_changes,
+            file_changes=file_changes,
+        )
+        overall_risk = risk_data["overall_risk"]
+        risk_score = risk_data["risk_score"]
+        risk_factors = risk_data["risk_factors"]
+        summary_explanation = risk_data["summary_explanation"]
 
         # Suggested verification actions
         suggested_verifications = []
-        for t in recommended_tests[:5]:
+        # Prioritize confirmed tests
+        confirmed_tests = [t for t in recommended_tests if t.get("confidence") == "confirmed"]
+        for t in (confirmed_tests or recommended_tests)[:5]:
+            chain_str = f" via {' -> '.join(t.get('call_chain', []))}" if len(t.get("call_chain", [])) > 1 else ""
             suggested_verifications.append(
-                f"Execute test '{t['test_name']}' in {t['file_path']} ({t['explanation']})"
+                f"Execute test '{t['test_name']}' in {t['file_path']}{chain_str}."
             )
+
+        if configuration_changes:
+            for cfg in configuration_changes[:2]:
+                if cfg["category"] == "ci_cd":
+                    suggested_verifications.append(f"Validate CI workflow syntax and verify runner jobs for {cfg['file_path']}.")
+                elif cfg["category"] == "dependency_manifest":
+                    suggested_verifications.append(f"Verify package dependency resolution and lockfile consistency for {cfg['file_path']}.")
+                elif cfg["category"] == "app_config":
+                    suggested_verifications.append(f"Validate syntax and schema for modified configuration {cfg['file_path']}.")
+
         if not suggested_verifications and modified_symbols:
             suggested_verifications.append(
                 f"Add unit tests for modified symbols: {', '.join(m['name'] for m in modified_symbols[:3])}."
@@ -375,15 +459,16 @@ class ChangeAnalysisService:
         graph_edges = []
 
         # Add modified symbols as root nodes
-        for m in modified_symbols[:6]:
+        for m in modified_symbols[:8]:
             graph_nodes.append({
                 "id": m["id"],
                 "name": m["name"],
                 "file": m["file_path"],
-                "type": m["symbol_type"],
+                "type": m.get("symbol_type", "function"),
+                "change_type": m.get("change_type", "modified"),
                 "role": "modified",
                 "risk": overall_risk,
-                "lines": f"Lines {m['start_line']}-{m['end_line']}",
+                "lines": f"Lines {m.get('start_line', 0)}-{m.get('end_line', 0)}",
             })
 
         # Add affected components
@@ -396,6 +481,7 @@ class ChangeAnalysisService:
                 "role": "affected",
                 "risk": c["risk_level"],
                 "distance": c["distance"],
+                "confidence": c.get("confidence", "confirmed"),
                 "lines": f"Lines {c['start_line']}-{c['end_line']}" if c['start_line'] else "",
             })
             if len(c["call_chain"]) >= 2:
@@ -403,6 +489,7 @@ class ChangeAnalysisService:
                     "from": c["call_chain"][-2],
                     "to": c["call_chain"][-1],
                     "relationship": c["relationship"],
+                    "confidence": c.get("confidence", "confirmed"),
                 })
 
         # Add test nodes
@@ -415,6 +502,7 @@ class ChangeAnalysisService:
                 "role": "test",
                 "risk": t["risk_level"],
                 "distance": t["distance"],
+                "confidence": t.get("confidence", "confirmed"),
             })
 
         return {
@@ -426,6 +514,8 @@ class ChangeAnalysisService:
             "base_commit_sha": base_sha,
             "head_commit_sha": head_sha,
             "overall_risk": overall_risk,
+            "risk_score": risk_score,
+            "risk_factors": risk_factors,
             "summary_explanation": summary_explanation,
             "diff_summary": {
                 "total_files": len(file_changes.get("modified", []))
@@ -433,12 +523,14 @@ class ChangeAnalysisService:
                 + len(file_changes.get("deleted", []))
                 + len(file_changes.get("renamed", [])),
                 "python_files": len(file_changes.get("all_python_files", [])),
+                "configuration_files": len(configuration_changes),
                 "modified_files": file_changes.get("modified", []),
                 "added_files": file_changes.get("added", []),
                 "deleted_files": file_changes.get("deleted", []),
                 "renamed_files": file_changes.get("renamed", []),
                 "non_python_files": file_changes.get("non_python_files", []),
             },
+            "configuration_changes": configuration_changes,
             "modified_symbols": modified_symbols,
             "affected_components": affected_components,
             "recommended_tests": recommended_tests,
@@ -453,6 +545,7 @@ class ChangeAnalysisService:
                 "verified_static_edges": len(graph_edges),
             },
         }
+
 
     # ------------------------------------------------------------------
     # End-to-end execution & persistence for AnalysisJob

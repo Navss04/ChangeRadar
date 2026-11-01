@@ -240,6 +240,24 @@
           </div>
         </div>
 
+        <!-- Changed Python Symbols Panel -->
+        <div id="changed-symbols-panel" class="hidden py-4 border-b border-slate-700/50">
+          <div class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
+            <span>Changed Python Code Symbols</span>
+            <span id="changed-symbols-count-badge" class="text-[11px] bg-slate-800 px-2 py-0.5 rounded font-mono text-slate-300">0 symbols</span>
+          </div>
+          <div id="changed-symbols-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Configuration & Non-Python Changes Panel -->
+        <div id="config-changes-panel" class="hidden py-4 border-b border-slate-700/50">
+          <div class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
+            <span>Configuration & Workflow Changes (Non-Python)</span>
+            <span id="config-changes-count-badge" class="text-[11px] bg-slate-800 px-2 py-0.5 rounded font-mono text-amber-300">0 files</span>
+          </div>
+          <div id="config-changes-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+        </div>
+
         <!-- 3-Column Layout -->
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-6">
           <!-- Col 1: Potentially Affected Components -->
@@ -570,15 +588,19 @@
       const riskBadgeEl = document.getElementById('report-risk-badge');
       const locEl = document.getElementById('report-mod-location');
 
-      const primarySymbol = (report.modified_symbols && report.modified_symbols.length > 0)
-        ? report.modified_symbols[0]
-        : null;
+      const symbols = report.modified_symbols || [];
+      const configs = report.configuration_changes || [];
+      const primarySymbol = symbols.length > 0 ? symbols[0] : null;
 
       if (modNameEl) {
-        if (primarySymbol) {
-          modNameEl.innerText = `${primarySymbol.name}()`;
+        if (symbols.length === 1) {
+          modNameEl.innerText = `${primarySymbol.qualified_name || primarySymbol.name}()`;
+        } else if (symbols.length > 1) {
+          modNameEl.innerText = `${primarySymbol.qualified_name || primarySymbol.name}() + ${symbols.length - 1} more symbol(s)`;
+        } else if (configs.length > 0) {
+          modNameEl.innerText = `Configuration Changes (${configs.length} file${configs.length > 1 ? 's' : ''})`;
         } else {
-          modNameEl.innerText = "No Modified Python Symbols";
+          modNameEl.innerText = "No Code or Configuration Changes";
         }
       }
 
@@ -589,10 +611,95 @@
       }
 
       if (locEl) {
+        const baseSha = report.base_commit_sha ? report.base_commit_sha.slice(0, 7) : report.base_commit;
+        const headSha = report.head_commit_sha ? report.head_commit_sha.slice(0, 7) : report.head_commit;
         if (primarySymbol) {
-          locEl.innerText = `${primarySymbol.file_path} · Lines ${primarySymbol.start_line}–${primarySymbol.end_line} · Base: ${report.base_commit_sha ? report.base_commit_sha.slice(0, 7) : report.base_commit} · Head: ${report.head_commit_sha ? report.head_commit_sha.slice(0, 7) : report.head_commit}`;
+          locEl.innerText = `${primarySymbol.file_path} · L${primarySymbol.start_line}-${primarySymbol.end_line} · Ref: ${report.base_commit} (${baseSha}) → ${report.head_commit} (${headSha})`;
+        } else if (configs.length > 0) {
+          locEl.innerText = `${configs[0].file_path} · Ref: ${report.base_commit} (${baseSha}) → ${report.head_commit} (${headSha})`;
         } else {
           locEl.innerText = `${report.repository_name} · Clean diff between ${report.base_commit} and ${report.head_commit}`;
+        }
+      }
+
+      // Changed Python Symbols Panel
+      const symPanel = document.getElementById('changed-symbols-panel');
+      const symList = document.getElementById('changed-symbols-list');
+      const symBadge = document.getElementById('changed-symbols-count-badge');
+      if (symPanel && symList) {
+        if (symbols.length > 0) {
+          symPanel.classList.remove('hidden');
+          if (symBadge) symBadge.innerText = `${symbols.length} symbol${symbols.length > 1 ? 's' : ''}`;
+          let html = '';
+          symbols.forEach(s => {
+            let chgClass = 'bg-blue-950/80 text-blue-300 border-blue-700/60';
+            let chgLabel = '~ MOD';
+            if (s.change_type === 'added') {
+              chgClass = 'bg-emerald-950/80 text-emerald-300 border-emerald-700/60';
+              chgLabel = '+ ADD';
+            } else if (s.change_type === 'deleted') {
+              chgClass = 'bg-rose-950/80 text-rose-300 border-rose-700/60';
+              chgLabel = '- DEL';
+            }
+
+            const pubBadge = s.is_public
+              ? '<span class="text-[10px] bg-slate-800 text-slate-300 px-1.5 py-0.5 rounded font-mono">PUBLIC</span>'
+              : '<span class="text-[10px] bg-slate-900 text-slate-500 px-1.5 py-0.5 rounded font-mono">INTERNAL</span>';
+
+            const sigBadge = s.signature_changed
+              ? '<span class="text-[10px] bg-amber-950/80 text-amber-300 border border-amber-600/50 px-1.5 py-0.5 rounded font-mono">SIG CHANGED</span>'
+              : '';
+
+            html += `
+              <div class="bg-brand-dark/90 border border-slate-700/70 rounded-lg p-2.5 flex flex-col gap-1 text-xs">
+                <div class="flex items-center space-x-2">
+                  <span class="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${chgClass}">${chgLabel}</span>
+                  <span class="font-mono font-bold text-white text-xs">${s.qualified_name || s.name}()</span>
+                  <span class="text-[10px] font-mono text-slate-400 capitalize">${s.symbol_type}</span>
+                  ${pubBadge}
+                  ${sigBadge}
+                </div>
+                <div class="text-[11px] font-mono text-brand-light/80 truncate">
+                  ${s.file_path}${s.start_line ? ` · L${s.start_line}-${s.end_line}` : ''}
+                </div>
+              </div>
+            `;
+          });
+          symList.innerHTML = html;
+        } else {
+          symPanel.classList.add('hidden');
+        }
+      }
+
+      // Configuration Changes Panel
+      const cfgPanel = document.getElementById('config-changes-panel');
+      const cfgList = document.getElementById('config-changes-list');
+      const cfgBadge = document.getElementById('config-changes-count-badge');
+      if (cfgPanel && cfgList) {
+        if (configs.length > 0) {
+          cfgPanel.classList.remove('hidden');
+          if (cfgBadge) cfgBadge.innerText = `${configs.length} file${configs.length > 1 ? 's' : ''}`;
+          let html = '';
+          configs.forEach(c => {
+            let catBadge = 'bg-blue-950/80 text-blue-300 border-blue-700/50';
+            if (c.category === 'dependency_manifest') catBadge = 'bg-purple-950/80 text-purple-300 border-purple-700/50';
+            if (c.category === 'ci_cd') catBadge = 'bg-sky-950/80 text-sky-300 border-sky-700/50';
+            if (c.category === 'app_config') catBadge = 'bg-amber-950/80 text-amber-300 border-amber-700/50';
+
+            html += `
+              <div class="bg-brand-dark/90 border border-slate-700/70 rounded-lg p-3 text-xs space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="text-[10px] font-mono px-2 py-0.5 rounded border ${catBadge}">${c.category_label}</span>
+                  <span class="text-[10px] font-mono uppercase text-slate-400 font-bold">${c.change_type}</span>
+                </div>
+                <div class="font-mono text-xs text-white truncate font-medium">${c.file_path}</div>
+                <p class="text-[11px] text-slate-300 leading-snug">${c.impact_summary}</p>
+              </div>
+            `;
+          });
+          cfgList.innerHTML = html;
+        } else {
+          cfgPanel.classList.add('hidden');
         }
       }
 
@@ -621,7 +728,10 @@
               <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
                 <div class="flex items-center justify-between">
                   <span class="font-mono text-sm font-bold text-white">${c.symbol_name}()</span>
-                  <span class="${badgeClass} text-[11px] font-mono px-2 py-0.5 rounded font-bold uppercase">${risk}</span>
+                  <div class="flex items-center space-x-1.5">
+                    <span class="text-[10px] font-mono text-emerald-400 border border-emerald-700/50 bg-emerald-950/80 px-1.5 py-0.5 rounded">✓ Confirmed Call</span>
+                    <span class="${badgeClass} text-[11px] font-mono px-2 py-0.5 rounded font-bold uppercase">${risk}</span>
+                  </div>
                 </div>
                 <p class="text-xs text-slate-300 mt-1">${c.explanation || c.relationship}</p>
                 <div class="text-[11px] font-mono text-brand-light/80 mt-1">${c.file_path}${c.start_line ? ` · L${c.start_line}-${c.end_line}` : ''}</div>
@@ -633,43 +743,57 @@
         }
       }
 
-      // Column 2: Analysis Explanation
+      // Column 2: Analysis Explanation & Risk Assessment
       const expContainer = document.getElementById('explanation-container');
       if (expContainer) {
         const diffSum = report.diff_summary || {};
-        let modFilesList = (diffSum.modified_files || []).slice(0, 5).map(f => `<code class="text-brand-light font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">${f}</code>`).join(', ') || 'None';
-        let addedFilesList = (diffSum.added_files || []).slice(0, 3).map(f => `<code class="text-emerald-400 font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">+${f}</code>`).join(', ') || 'None';
-        let deletedFilesList = (diffSum.deleted_files || []).slice(0, 3).map(f => `<code class="text-rose-400 font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">-${f}</code>`).join(', ') || 'None';
+        const riskFactors = report.risk_factors || [];
+
+        let modFilesList = (diffSum.modified_files || []).slice(0, 4).map(f => `<code class="text-brand-light font-mono text-[11px] bg-slate-800 px-1 py-0.5 rounded">${f}</code>`).join(', ') || 'None';
+        let addedFilesList = (diffSum.added_files || []).slice(0, 3).map(f => `<code class="text-emerald-400 font-mono text-[11px] bg-slate-800 px-1 py-0.5 rounded">+${f}</code>`).join(', ') || 'None';
+        let deletedFilesList = (diffSum.deleted_files || []).slice(0, 3).map(f => `<code class="text-rose-400 font-mono text-[11px] bg-slate-800 px-1 py-0.5 rounded">-${f}</code>`).join(', ') || 'None';
+
+        let riskFactorsHtml = '';
+        if (riskFactors.length > 0) {
+          riskFactorsHtml = `
+            <div class="pt-2 border-t border-slate-800 text-xs">
+              <span class="font-bold text-slate-200 block mb-1">Explainable Risk Factors:</span>
+              <ul class="space-y-1 text-slate-300">
+                ${riskFactors.map(rf => `<li class="flex items-start space-x-1.5"><span class="text-amber-400">⚡</span><span>${rf}</span></li>`).join('')}
+              </ul>
+            </div>
+          `;
+        }
 
         expContainer.innerHTML = `
-          <p class="text-sm text-slate-200">
+          <p class="text-sm text-slate-200 font-medium">
             ${report.summary_explanation || "Static change impact analysis complete."}
           </p>
+          ${riskFactorsHtml}
           <div class="pt-2 border-t border-slate-800 text-xs text-slate-300 space-y-1.5">
-            <div><strong>Modified Files (${diffSum.modified_files ? diffSum.modified_files.length : 0}):</strong> ${modFilesList}</div>
-            <div><strong>Added Files (${diffSum.added_files ? diffSum.added_files.length : 0}):</strong> ${addedFilesList}</div>
-            <div><strong>Deleted Files (${diffSum.deleted_files ? diffSum.deleted_files.length : 0}):</strong> ${deletedFilesList}</div>
+            <div><strong>Modified (${diffSum.modified_files ? diffSum.modified_files.length : 0}):</strong> ${modFilesList}</div>
+            <div><strong>Added (${diffSum.added_files ? diffSum.added_files.length : 0}):</strong> ${addedFilesList}</div>
+            <div><strong>Deleted (${diffSum.deleted_files ? diffSum.deleted_files.length : 0}):</strong> ${deletedFilesList}</div>
           </div>
-          <div class="pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
+          <div class="pt-2 border-t border-slate-800 text-[11px] text-slate-400 font-mono">
             Commit Ref: ${report.base_commit} (${report.base_commit_sha ? report.base_commit_sha.slice(0, 7) : ''}) → ${report.head_commit} (${report.head_commit_sha ? report.head_commit_sha.slice(0, 7) : ''})
           </div>
         `;
       }
 
-      // Column 3: Suggested Verification
+      // Column 3: Suggested Verification & Recommended Tests
       const verContainer = document.getElementById('verification-container');
       if (verContainer) {
         const verifications = report.suggested_verification || [];
-        if (verifications.length === 0) {
-          verContainer.innerHTML = `
-            <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
-              <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
-              <span>Run repository standard unit test suite.</span>
-            </label>
-          `;
-        } else {
-          let html = '';
-          verifications.forEach((v, idx) => {
+        const tests = report.recommended_tests || [];
+        const confirmedTests = tests.filter(t => t.confidence === 'confirmed');
+        const heuristicTests = tests.filter(t => t.confidence !== 'confirmed');
+
+        let html = '';
+
+        // Checklist of Actionable Steps
+        if (verifications.length > 0) {
+          verifications.forEach(v => {
             html += `
               <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
                 <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
@@ -677,10 +801,56 @@
               </label>
             `;
           });
-          verContainer.innerHTML = html;
         }
+
+        // Confirmed Tests Section
+        if (confirmedTests.length > 0) {
+          html += `
+            <div class="pt-3 border-t border-slate-800">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-emerald-400 font-bold block mb-2">
+                🎯 Confirmed Verification Tests (${confirmedTests.length})
+              </span>
+              <div class="space-y-1.5">
+                ${confirmedTests.slice(0, 4).map(t => `
+                  <div class="bg-brand-dark border border-emerald-800/60 rounded-lg p-2 text-xs">
+                    <div class="flex items-center justify-between">
+                      <span class="font-mono font-bold text-white">${t.test_name}()</span>
+                      <span class="text-[10px] font-mono text-emerald-300 bg-emerald-950/80 px-1.5 py-0.5 rounded">Hop ${t.distance}</span>
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-400 truncate mt-0.5">${t.file_path}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+
+        // Heuristic Tests Section
+        if (heuristicTests.length > 0) {
+          html += `
+            <div class="pt-3 border-t border-slate-800">
+              <span class="text-[11px] font-mono uppercase tracking-wider text-sky-400 font-bold block mb-2">
+                🔍 Heuristic Test Candidates (${heuristicTests.length})
+              </span>
+              <div class="space-y-1.5">
+                ${heuristicTests.slice(0, 3).map(t => `
+                  <div class="bg-brand-dark border border-sky-800/50 rounded-lg p-2 text-xs">
+                    <div class="flex items-center justify-between">
+                      <span class="font-mono font-bold text-white">${t.test_name}()</span>
+                      <span class="text-[10px] font-mono text-sky-300 bg-sky-950/80 px-1.5 py-0.5 rounded">${t.relationship || 'Heuristic'}</span>
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-400 truncate mt-0.5">${t.file_path}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+
+        verContainer.innerHTML = html;
       }
     }
+
 
     function renderBlastRadiusGraph(report) {
       const graphContainer = document.getElementById('graph-flow-container');
