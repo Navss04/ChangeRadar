@@ -104,7 +104,7 @@
       </p>
 
       <!-- Repository Ingestion Card -->
-      <div class="glass-card rounded-2xl p-4 sm:p-5 max-w-3xl mx-auto text-left shadow-2xl mb-8">
+      <div class="glass-card rounded-2xl p-4 sm:p-5 max-w-3xl mx-auto text-left shadow-2xl mb-4">
         <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
           <div class="flex-1">
             <label class="block text-[11px] font-mono uppercase text-slate-400 mb-1">GitHub Repository URL</label>
@@ -116,7 +116,7 @@
           </div>
           <div class="sm:pt-5">
             <button onclick="registerAndIndexRepo()" id="btn-ingest" class="w-full sm:w-auto whitespace-nowrap px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/30 transition flex items-center justify-center space-x-1.5">
-              <span>🚀 Scan & Analyze</span>
+              <span>🚀 Scan & Index</span>
             </button>
           </div>
         </div>
@@ -127,6 +127,52 @@
             <span id="ingest-status-text" class="text-slate-300 font-medium">Ready</span>
           </div>
           <div id="ingest-details-text" class="text-brand-light"></div>
+        </div>
+      </div>
+
+      <!-- Git Change Detection & Impact Analysis Controls -->
+      <div class="glass-card rounded-2xl p-4 sm:p-5 max-w-3xl mx-auto text-left shadow-2xl mb-8 border-brand-accent/50">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-mono uppercase tracking-wider text-brand-light font-bold flex items-center space-x-1.5">
+            <span>⚡ Git Change Detection & Impact Analysis</span>
+          </span>
+          <span id="repo-status-pill" class="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-600/50 text-emerald-300">
+            Live Analysis Ready
+          </span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <!-- Repo Selector -->
+          <div class="sm:col-span-5">
+            <label class="block text-[11px] font-mono uppercase text-slate-400 mb-1">Select Indexed Repository</label>
+            <select id="repo-select" onchange="onRepoSelected()" class="w-full bg-brand-dark/90 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono">
+              <option value="">Loading repositories...</option>
+            </select>
+          </div>
+          <!-- Base Commit -->
+          <div class="sm:col-span-3">
+            <label class="block text-[11px] font-mono uppercase text-slate-400 mb-1">Base Commit / Ref</label>
+            <input id="base-commit-input" type="text" value="HEAD~1" placeholder="e.g. HEAD~1" class="w-full bg-brand-dark/90 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono text-center">
+          </div>
+          <!-- Target Commit -->
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] font-mono uppercase text-slate-400 mb-1">Target / Head</label>
+            <input id="head-commit-input" type="text" value="HEAD" placeholder="e.g. HEAD" class="w-full bg-brand-dark/90 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 font-mono text-center">
+          </div>
+          <!-- Analyze Button -->
+          <div class="sm:col-span-2">
+            <button onclick="runImpactAnalysis()" id="btn-analyze" class="w-full px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-lg shadow-emerald-600/30 transition flex items-center justify-center space-x-1">
+              <span>⚡ Analyze</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Analysis Status / Message -->
+        <div id="analysis-status-bar" class="hidden mt-3 pt-3 border-t border-slate-800 text-xs font-mono flex items-center justify-between text-slate-400">
+          <div class="flex items-center space-x-2">
+            <span id="analysis-spinner" class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="analysis-status-text" class="text-slate-300 font-medium">Ready</span>
+          </div>
+          <div id="analysis-details-text" class="text-brand-light"></div>
         </div>
       </div>
 
@@ -173,11 +219,12 @@
 
     <!-- TAB 1: Change Impact Report -->
     <div id="tab-report" class="space-y-6">
-      <!-- Section 9 Blueprint Implementation card -->
       <div class="glass-card rounded-2xl p-6 sm:p-8 relative overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-700/50">
           <div>
-            <div class="text-xs font-mono uppercase tracking-wider text-slate-400">Change Impact Report • Devpost Specification Result</div>
+            <div id="report-header-title" class="text-xs font-mono uppercase tracking-wider text-slate-400">
+              Change Impact Report • Devpost Specification Result
+            </div>
             <div class="flex items-center space-x-3 mt-1.5">
               <span id="report-mod-name" class="text-2xl font-bold font-mono text-white">calculate_shipping()</span>
               <span id="report-risk-badge" class="badge-high text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full">HIGH RISK OVERALL</span>
@@ -187,7 +234,7 @@
             </div>
           </div>
           <div class="flex items-center space-x-2">
-            <button onclick="rerunAnalysis()" id="btn-rerun" class="px-4 py-2 rounded-lg bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-semibold flex items-center space-x-1.5 transition">
+            <button onclick="runImpactAnalysis()" id="btn-rerun" class="px-4 py-2 rounded-lg bg-blue-600/80 hover:bg-blue-600 text-white text-xs font-semibold flex items-center space-x-1.5 transition">
               <span>🔄 Re-run Analysis</span>
             </button>
           </div>
@@ -199,39 +246,11 @@
           <div class="lg:col-span-1 space-y-3">
             <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider flex items-center space-x-2">
               <span>Potentially Affected Components</span>
-              <span id="affected-count-badge" class="text-xs bg-slate-800 px-2 py-0.5 rounded-full text-slate-400 font-mono">3</span>
+              <span id="affected-count-badge" class="text-xs bg-slate-800 px-2 py-0.5 rounded-full text-slate-400 font-mono">0</span>
             </h3>
 
-            <div id="affected-list-container" class="space-y-2.5">
-              <!-- Item 1 -->
-              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono text-sm font-bold text-white">create_order()</span>
-                  <span class="badge-high text-[11px] font-mono px-2 py-0.5 rounded font-bold">High</span>
-                </div>
-                <p class="text-xs text-slate-400 mt-1">Direct caller · Hop distance 1</p>
-                <div class="text-[11px] font-mono text-slate-500 mt-1">src/orders/order.py</div>
-              </div>
-
-              <!-- Item 2 -->
-              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono text-sm font-bold text-white">estimate_delivery()</span>
-                  <span class="badge-medium text-[11px] font-mono px-2 py-0.5 rounded font-bold">Medium</span>
-                </div>
-                <p class="text-xs text-slate-400 mt-1">Indirect dependent · Hop distance 2</p>
-                <div class="text-[11px] font-mono text-slate-500 mt-1">src/orders/delivery.py</div>
-              </div>
-
-              <!-- Item 3 -->
-              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono text-sm font-bold text-white">test_shipping_calculation()</span>
-                  <span class="badge-medium text-[11px] font-mono px-2 py-0.5 rounded font-bold">Medium</span>
-                </div>
-                <p class="text-xs text-slate-400 mt-1">Target regression test suite</p>
-                <div class="text-[11px] font-mono text-slate-500 mt-1">tests/test_shipping.py</div>
-              </div>
+            <div id="affected-list-container" class="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              <div class="text-xs text-slate-400 italic">Select an indexed repository and run analysis to view affected callers (e.g. <span class="font-mono text-slate-300">create_order()</span>).</div>
             </div>
           </div>
 
@@ -240,16 +259,8 @@
             <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider">
               Analysis Explanation
             </h3>
-            <div id="explanation-container" class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-4 text-sm text-slate-300 leading-relaxed space-y-3">
-              <p>
-                The modified function <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">calculate_shipping()</code> is directly called by <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">create_order()</code>.
-              </p>
-              <p>
-                The change modifies calculation multipliers on line 14, altering the return value signature. This affects order creation totals and downstream shipping-cost invoices.
-              </p>
-              <div class="pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
-                Call path: calculate_shipping → create_order → process_checkout
-              </div>
+            <div id="explanation-container" class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-4 text-sm text-slate-300 leading-relaxed space-y-3 max-h-[520px] overflow-y-auto">
+              <p>ChangeRadar performs deterministic static AST analysis and NetworkX graph traversal between git commits.</p>
             </div>
           </div>
 
@@ -258,18 +269,10 @@
             <h3 class="text-sm font-semibold text-slate-300 uppercase tracking-wider">
               Suggested Verification
             </h3>
-            <div id="verification-container" class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-4 space-y-3">
+            <div id="verification-container" class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-4 space-y-3 max-h-[520px] overflow-y-auto">
               <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
                 <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
-                <span>Run shipping calculation unit tests (<code class="text-brand-light font-mono text-[11px]">test_shipping_calc</code>).</span>
-              </label>
-              <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
-                <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
-                <span>Run order creation integration tests (<code class="text-brand-light font-mono text-[11px]">test_order_flow</code>).</span>
-              </label>
-              <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
-                <input type="checkbox" class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
-                <span>Verify boundary cases for weight & distance edge conditions.</span>
+                <span>Run test suite covering modified symbols.</span>
               </label>
             </div>
           </div>
@@ -283,46 +286,9 @@
         <h3 class="text-lg font-bold text-white mb-2">Blast-Radius Dependency Graph</h3>
         <p class="text-sm text-slate-400 mb-6">Directed acyclic graph traversal (callee → callers) computed by NetworkX</p>
 
-        <!-- Visual Flow Graph -->
-        <div class="max-w-2xl mx-auto space-y-4">
-          <!-- Modified Symbol (Root) -->
-          <div class="inline-block bg-rose-950/70 border-2 border-rose-500 rounded-xl px-6 py-3 shadow-lg shadow-rose-900/30">
-            <div class="text-[10px] font-mono uppercase tracking-widest text-rose-300 font-bold">MODIFIED SYMBOL (SOURCE)</div>
-            <div class="text-lg font-mono font-bold text-white">calculate_shipping()</div>
-            <div class="text-xs text-slate-400">src/orders/shipping.py · Lines 12-18</div>
-          </div>
-
-          <div class="text-blue-400 font-bold text-xl">↓ <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Invoked by (Hop 1)</span> ↓</div>
-
-          <!-- Direct Callers (Hop 1) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="bg-brand-dark border-2 border-rose-500/70 rounded-xl p-4">
-              <span class="badge-high text-xs font-mono font-bold px-2 py-0.5 rounded">DIRECT CALLER • HIGH RISK</span>
-              <div class="text-base font-mono font-bold text-white mt-2">create_order()</div>
-              <div class="text-xs text-slate-400">src/orders/order.py</div>
-            </div>
-            <div class="bg-brand-dark border-2 border-amber-500/70 rounded-xl p-4">
-              <span class="badge-medium text-xs font-mono font-bold px-2 py-0.5 rounded">TEST TARGET • HIGH PRIORITY</span>
-              <div class="text-base font-mono font-bold text-white mt-2">test_shipping_calc()</div>
-              <div class="text-xs text-slate-400">tests/test_shipping.py</div>
-            </div>
-          </div>
-
-          <div class="text-blue-400 font-bold text-xl">↓ <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Transitive callers (Hop 2)</span> ↓</div>
-
-          <!-- Transitive Callers (Hop 2) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="bg-brand-dark border border-amber-500/50 rounded-xl p-4">
-              <span class="badge-medium text-xs font-mono font-bold px-2 py-0.5 rounded">2-HOP TRANSITIVE • MEDIUM RISK</span>
-              <div class="text-base font-mono font-bold text-white mt-2">estimate_delivery()</div>
-              <div class="text-xs text-slate-400">src/orders/delivery.py</div>
-            </div>
-            <div class="bg-brand-dark border border-amber-500/50 rounded-xl p-4">
-              <span class="badge-medium text-xs font-mono font-bold px-2 py-0.5 rounded">2-HOP TRANSITIVE • MEDIUM RISK</span>
-              <div class="text-base font-mono font-bold text-white mt-2">process_checkout()</div>
-              <div class="text-xs text-slate-400">src/checkout.py</div>
-            </div>
-          </div>
+        <!-- Dynamic Visual Flow Graph Container -->
+        <div id="graph-flow-container" class="max-w-3xl mx-auto space-y-4">
+          <div class="text-xs text-slate-400 italic">Run impact analysis to render the dynamic dependency graph.</div>
         </div>
       </div>
     </div>
@@ -388,6 +354,13 @@
   </main>
 
   <script>
+    let globalRepositories = [];
+    let currentSelectedRepoId = null;
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadIndexedRepositories();
+    });
+
     function switchTab(tabId) {
       document.getElementById('tab-report').classList.add('hidden');
       document.getElementById('tab-graph').classList.add('hidden');
@@ -404,6 +377,337 @@
       });
 
       document.getElementById('tab-' + tabId).classList.remove('hidden');
+    }
+
+    async function loadIndexedRepositories(selectId = null) {
+      const selectEl = document.getElementById('repo-select');
+      try {
+        const res = await fetch('/api/v1/repositories');
+        if (!res.ok) return;
+        const repos = await res.json();
+        globalRepositories = repos;
+
+        selectEl.innerHTML = '';
+        if (repos.length === 0) {
+          selectEl.innerHTML = '<option value="">No repositories registered yet</option>';
+          return;
+        }
+
+        const indexed = repos.filter(r => r.status === 'indexed');
+        const listToDisplay = indexed.length > 0 ? indexed : repos;
+
+        listToDisplay.forEach(r => {
+          const opt = document.createElement('option');
+          opt.value = r.id;
+          opt.innerText = `${r.name} (${r.branch || 'main'}) [${r.status}]`;
+          selectEl.appendChild(opt);
+        });
+
+        if (selectId) {
+          selectEl.value = selectId;
+        } else if (listToDisplay.length > 0) {
+          selectEl.value = listToDisplay[0].id;
+        }
+
+        onRepoSelected(false);
+      } catch (e) {
+        console.error('Failed to load repositories', e);
+      }
+    }
+
+    function onRepoSelected(triggerAnalysis = true) {
+      const selectEl = document.getElementById('repo-select');
+      const repoId = selectEl.value;
+      if (!repoId) return;
+
+      currentSelectedRepoId = repoId;
+      const found = globalRepositories.find(r => r.id === repoId);
+      if (found) {
+        document.getElementById('repo-url-input').value = found.url || '';
+        document.getElementById('repo-branch-input').value = found.branch || 'main';
+        const pill = document.getElementById('repo-status-pill');
+        if (pill) {
+          pill.innerText = `Selected: ${found.name} (${found.status})`;
+        }
+      }
+
+      if (triggerAnalysis) {
+        runImpactAnalysis();
+      }
+    }
+
+    async function runImpactAnalysis() {
+      const selectEl = document.getElementById('repo-select');
+      const repoId = selectEl.value;
+      const baseCommit = document.getElementById('base-commit-input').value.trim() || 'HEAD~1';
+      const headCommit = document.getElementById('head-commit-input').value.trim() || 'HEAD';
+
+      const btn = document.getElementById('btn-analyze');
+      const btnRerun = document.getElementById('btn-rerun');
+      const statusBar = document.getElementById('analysis-status-bar');
+      const statusText = document.getElementById('analysis-status-text');
+      const detailsText = document.getElementById('analysis-details-text');
+      const spinner = document.getElementById('analysis-spinner');
+
+      if (!repoId) {
+        alert("Please select or index a repository first.");
+        return;
+      }
+
+      btn.disabled = true;
+      btn.innerHTML = `<span>⏳ Analyzing...</span>`;
+      if (btnRerun) {
+        btnRerun.disabled = true;
+        btnRerun.innerHTML = `<span>⏳ Analyzing...</span>`;
+      }
+      statusBar.classList.remove('hidden');
+      if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+      statusText.className = 'text-slate-300 font-medium';
+      statusText.innerText = `Analyzing git diff ${baseCommit} → ${headCommit}...`;
+      detailsText.innerText = "Extracting AST symbols & traversing caller graph...";
+
+      try {
+        const res = await fetch('/api/v1/analysis/direct', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repo_id: repoId,
+            base_commit: baseCommit,
+            head_commit: headCommit
+          })
+        });
+
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || "Analysis request failed");
+        }
+
+        const report = await res.json();
+
+        // Update UI Tabs with real dynamic results
+        renderImpactReport(report);
+        renderBlastRadiusGraph(report);
+
+        if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-emerald-400';
+        statusText.className = 'text-emerald-400 font-medium';
+        statusText.innerText = `✓ Analysis Complete: ${report.repository_name} (${report.overall_risk.toUpperCase()} RISK)`;
+        detailsText.innerText = `${report.diff_summary ? report.diff_summary.python_files : 0} .py files changed · ${report.affected_components.length} affected components · ${report.recommended_tests.length} tests`;
+
+      } catch (err) {
+        if (spinner) spinner.className = 'inline-block w-2 h-2 rounded-full bg-rose-500';
+        statusText.className = 'text-rose-400 font-medium';
+        statusText.innerText = `Analysis Error: ${err.message}`;
+        detailsText.innerText = "";
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<span>⚡ Analyze</span>`;
+        if (btnRerun) {
+          btnRerun.disabled = false;
+          btnRerun.innerHTML = `<span>🔄 Re-run Analysis</span>`;
+        }
+      }
+    }
+
+    function renderImpactReport(report) {
+      // Header
+      const headerTitle = document.getElementById('report-header-title');
+      if (headerTitle) {
+        headerTitle.innerText = `Change Impact Report • Repository: ${report.repository_name} (${report.branch}) • ${report.base_commit} → ${report.head_commit}`;
+      }
+
+      const modNameEl = document.getElementById('report-mod-name');
+      const riskBadgeEl = document.getElementById('report-risk-badge');
+      const locEl = document.getElementById('report-mod-location');
+
+      const primarySymbol = (report.modified_symbols && report.modified_symbols.length > 0)
+        ? report.modified_symbols[0]
+        : null;
+
+      if (modNameEl) {
+        if (primarySymbol) {
+          modNameEl.innerText = `${primarySymbol.name}()`;
+        } else {
+          modNameEl.innerText = "No Modified Python Symbols";
+        }
+      }
+
+      if (riskBadgeEl) {
+        const risk = (report.overall_risk || 'low').toLowerCase();
+        riskBadgeEl.className = `badge-${risk} text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full uppercase`;
+        riskBadgeEl.innerText = `${risk.toUpperCase()} RISK OVERALL`;
+      }
+
+      if (locEl) {
+        if (primarySymbol) {
+          locEl.innerText = `${primarySymbol.file_path} · Lines ${primarySymbol.start_line}–${primarySymbol.end_line} · Base: ${report.base_commit_sha ? report.base_commit_sha.slice(0, 7) : report.base_commit} · Head: ${report.head_commit_sha ? report.head_commit_sha.slice(0, 7) : report.head_commit}`;
+        } else {
+          locEl.innerText = `${report.repository_name} · Clean diff between ${report.base_commit} and ${report.head_commit}`;
+        }
+      }
+
+      // Column 1: Affected Components
+      const countBadge = document.getElementById('affected-count-badge');
+      if (countBadge) countBadge.innerText = report.affected_components.length;
+
+      const container = document.getElementById('affected-list-container');
+      if (container) {
+        if (report.affected_components.length === 0) {
+          container.innerHTML = `
+            <div class="bg-brand-dark/60 border border-slate-800 rounded-xl p-4 text-xs text-slate-400">
+              No downstream callers or components affected in the static dependency graph.
+            </div>
+          `;
+        } else {
+          let html = '';
+          report.affected_components.forEach(c => {
+            const risk = (c.risk_level || 'low').toLowerCase();
+            const badgeClass = `badge-${risk}`;
+            const chainStr = c.call_chain && c.call_chain.length > 1
+              ? `Call chain: ${c.call_chain.join(' → ')}`
+              : (c.relationship || `Hop distance ${c.distance}`);
+
+            html += `
+              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono text-sm font-bold text-white">${c.symbol_name}()</span>
+                  <span class="${badgeClass} text-[11px] font-mono px-2 py-0.5 rounded font-bold uppercase">${risk}</span>
+                </div>
+                <p class="text-xs text-slate-300 mt-1">${c.explanation || c.relationship}</p>
+                <div class="text-[11px] font-mono text-brand-light/80 mt-1">${c.file_path}${c.start_line ? ` · L${c.start_line}-${c.end_line}` : ''}</div>
+                <div class="text-[10px] font-mono text-slate-400 mt-1 pt-1 border-t border-slate-800/80">${chainStr}</div>
+              </div>
+            `;
+          });
+          container.innerHTML = html;
+        }
+      }
+
+      // Column 2: Analysis Explanation
+      const expContainer = document.getElementById('explanation-container');
+      if (expContainer) {
+        const diffSum = report.diff_summary || {};
+        let modFilesList = (diffSum.modified_files || []).slice(0, 5).map(f => `<code class="text-brand-light font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">${f}</code>`).join(', ') || 'None';
+        let addedFilesList = (diffSum.added_files || []).slice(0, 3).map(f => `<code class="text-emerald-400 font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">+${f}</code>`).join(', ') || 'None';
+        let deletedFilesList = (diffSum.deleted_files || []).slice(0, 3).map(f => `<code class="text-rose-400 font-mono text-xs bg-slate-800 px-1 py-0.5 rounded">-${f}</code>`).join(', ') || 'None';
+
+        expContainer.innerHTML = `
+          <p class="text-sm text-slate-200">
+            ${report.summary_explanation || "Static change impact analysis complete."}
+          </p>
+          <div class="pt-2 border-t border-slate-800 text-xs text-slate-300 space-y-1.5">
+            <div><strong>Modified Files (${diffSum.modified_files ? diffSum.modified_files.length : 0}):</strong> ${modFilesList}</div>
+            <div><strong>Added Files (${diffSum.added_files ? diffSum.added_files.length : 0}):</strong> ${addedFilesList}</div>
+            <div><strong>Deleted Files (${diffSum.deleted_files ? diffSum.deleted_files.length : 0}):</strong> ${deletedFilesList}</div>
+          </div>
+          <div class="pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
+            Commit Ref: ${report.base_commit} (${report.base_commit_sha ? report.base_commit_sha.slice(0, 7) : ''}) → ${report.head_commit} (${report.head_commit_sha ? report.head_commit_sha.slice(0, 7) : ''})
+          </div>
+        `;
+      }
+
+      // Column 3: Suggested Verification
+      const verContainer = document.getElementById('verification-container');
+      if (verContainer) {
+        const verifications = report.suggested_verification || [];
+        if (verifications.length === 0) {
+          verContainer.innerHTML = `
+            <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
+              <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
+              <span>Run repository standard unit test suite.</span>
+            </label>
+          `;
+        } else {
+          let html = '';
+          verifications.forEach((v, idx) => {
+            html += `
+              <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
+                <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
+                <span>${v}</span>
+              </label>
+            `;
+          });
+          verContainer.innerHTML = html;
+        }
+      }
+    }
+
+    function renderBlastRadiusGraph(report) {
+      const graphContainer = document.getElementById('graph-flow-container');
+      if (!graphContainer) return;
+
+      const modSymbols = report.modified_symbols || [];
+      const affected = report.affected_components || [];
+      const tests = report.recommended_tests || [];
+
+      if (modSymbols.length === 0 && affected.length === 0) {
+        graphContainer.innerHTML = `
+          <div class="bg-brand-dark/70 border border-slate-800 rounded-xl p-8 text-slate-400 text-sm">
+            No code changes detected in Python files between ${report.base_commit} and ${report.head_commit}.
+          </div>
+        `;
+        return;
+      }
+
+      const directCallers = affected.filter(c => c.distance === 1);
+      const transitiveCallers = affected.filter(c => c.distance > 1);
+
+      let html = '';
+
+      // 1. Root: Modified Symbols
+      html += `
+        <div class="inline-block bg-rose-950/70 border-2 border-rose-500 rounded-xl px-6 py-3 shadow-lg shadow-rose-900/30">
+          <div class="text-[10px] font-mono uppercase tracking-widest text-rose-300 font-bold">MODIFIED SYMBOL(S) (SOURCE)</div>
+          <div class="text-lg font-mono font-bold text-white">${modSymbols.length > 0 ? modSymbols.map(m => m.name + '()').slice(0, 3).join(', ') : 'Modified Source'}</div>
+          <div class="text-xs text-slate-400">${modSymbols.length > 0 ? modSymbols[0].file_path : ''} · ${modSymbols.length} symbol(s)</div>
+        </div>
+      `;
+
+      // 2. Direct Callers (Hop 1)
+      if (directCallers.length > 0) {
+        html += `
+          <div class="text-blue-400 font-bold text-xl my-2">↓ <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Invoked by (Hop 1 - Direct Callers)</span> ↓</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        `;
+        directCallers.slice(0, 6).forEach(c => {
+          html += `
+            <div class="bg-brand-dark border-2 border-rose-500/70 rounded-xl p-3 text-left">
+              <span class="badge-high text-xs font-mono font-bold px-2 py-0.5 rounded">DIRECT CALLER • HIGH RISK</span>
+              <div class="text-sm font-mono font-bold text-white mt-1.5">${c.symbol_name}()</div>
+              <div class="text-[11px] text-slate-400 truncate">${c.file_path}</div>
+            </div>
+          `;
+        });
+        html += `</div>`;
+      }
+
+      // 3. Transitive Callers & Tests (Hop 2+)
+      if (transitiveCallers.length > 0 || tests.length > 0) {
+        html += `
+          <div class="text-blue-400 font-bold text-xl my-2">↓ <span class="text-xs font-mono uppercase tracking-wider text-slate-400">Transitive Callers (Hop 2+) & Test Suites</span> ↓</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        `;
+        transitiveCallers.slice(0, 4).forEach(c => {
+          html += `
+            <div class="bg-brand-dark border border-amber-500/50 rounded-xl p-3 text-left">
+              <span class="badge-medium text-xs font-mono font-bold px-2 py-0.5 rounded">${c.distance}-HOP TRANSITIVE • MEDIUM</span>
+              <div class="text-sm font-mono font-bold text-white mt-1.5">${c.symbol_name}()</div>
+              <div class="text-[11px] text-slate-400 truncate">${c.file_path}</div>
+            </div>
+          `;
+        });
+        tests.slice(0, 4).forEach(t => {
+          html += `
+            <div class="bg-brand-dark border border-emerald-500/50 rounded-xl p-3 text-left">
+              <span class="badge-low text-xs font-mono font-bold px-2 py-0.5 rounded">TEST TARGET • VERIFY</span>
+              <div class="text-sm font-mono font-bold text-white mt-1.5">${t.test_name}()</div>
+              <div class="text-[11px] text-slate-400 truncate">${t.file_path}</div>
+            </div>
+          `;
+        });
+        html += `</div>`;
+      }
+
+      graphContainer.innerHTML = html;
     }
 
     async function registerAndIndexRepo() {
@@ -472,8 +776,9 @@
               statusText.innerText = `✓ Successfully Indexed: ${sum.name} (${sum.branch}) [${sum.commit_sha ? sum.commit_sha.slice(0, 7) : 'HEAD'}]`;
               detailsText.innerText = `${sum.files_count} files · ${sum.functions_count} functions · ${sum.classes_count} classes · ${sum.dependencies_count} deps`;
 
-              // Update Report UI dynamically with actual repository data
-              updateDashboardWithSummary(sum);
+              // Reload repositories, select this repo and trigger impact analysis!
+              await loadIndexedRepositories(repoData.id);
+              runImpactAnalysis();
               break;
             } else if (sum.status === "failed") {
               throw new Error("Repository indexing failed on backend.");
@@ -489,86 +794,8 @@
         detailsText.innerText = "";
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `<span>🚀 Scan & Analyze</span>`;
+        btn.innerHTML = `<span>🚀 Scan & Index</span>`;
       }
-    }
-
-    function updateDashboardWithSummary(sum) {
-      const titleEl = document.getElementById('report-mod-name');
-      const locEl = document.getElementById('report-mod-location');
-      const subtitleEl = document.querySelector('#tab-report .text-slate-400');
-      if (subtitleEl) {
-        subtitleEl.innerText = `Change Impact Report • Repository: ${sum.name} (${sum.branch}) • Commit: ${sum.commit_sha ? sum.commit_sha.slice(0, 7) : 'HEAD'}`;
-      }
-
-      const primarySymbol = (sum.top_functions && sum.top_functions.length > 0)
-        ? sum.top_functions[0]
-        : ((sum.top_classes && sum.top_classes.length > 0) ? sum.top_classes[0] : sum.name);
-
-      if (titleEl) titleEl.innerText = primarySymbol + "()";
-      if (locEl) locEl.innerText = `${sum.name} · ${sum.files_count} Python files indexed · ${sum.functions_count} functions · ${sum.classes_count} classes`;
-
-      const container = document.getElementById('affected-list-container');
-      if (container) {
-        if (sum.top_functions && sum.top_functions.length > 1) {
-          let html = '';
-          const items = sum.top_functions.slice(1, 4);
-          items.forEach((fn, idx) => {
-            const risk = idx === 0 ? 'High' : 'Medium';
-            const badgeClass = idx === 0 ? 'badge-high' : 'badge-medium';
-            html += `
-              <div class="bg-brand-dark/90 border border-slate-700/60 rounded-xl p-3.5 hover:border-blue-500/60 transition">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono text-sm font-bold text-white">${fn}()</span>
-                  <span class="${badgeClass} text-[11px] font-mono px-2 py-0.5 rounded font-bold">${risk}</span>
-                </div>
-                <p class="text-xs text-slate-400 mt-1">Parsed code symbol from ${sum.name}</p>
-              </div>
-            `;
-          });
-          container.innerHTML = html;
-          const countBadge = document.getElementById('affected-count-badge');
-          if (countBadge) countBadge.innerText = items.length;
-        }
-      }
-
-      const expContainer = document.getElementById('explanation-container');
-      if (expContainer) {
-        expContainer.innerHTML = `
-          <p>
-            Analyzed repository <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">${sum.name}</code> on branch <code class="text-brand-light font-mono text-xs bg-slate-800 px-1.5 py-0.5 rounded">${sum.branch}</code>.
-          </p>
-          <p>
-            ChangeRadar scanned ${sum.files_count} Python files, extracted ${sum.functions_count} functions/methods and ${sum.classes_count} classes, building a graph of ${sum.dependencies_count} dependency edges.
-          </p>
-          <div class="pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
-            Commit SHA: ${sum.commit_sha || 'HEAD'}
-          </div>
-        `;
-      }
-
-      const verContainer = document.getElementById('verification-container');
-      if (verContainer && sum.test_files && sum.test_files.length > 0) {
-        let verHtml = '';
-        sum.test_files.slice(0, 3).forEach(tf => {
-          verHtml += `
-            <label class="flex items-start space-x-2.5 text-xs text-slate-200 cursor-pointer">
-              <input type="checkbox" checked class="mt-0.5 rounded border-slate-600 text-blue-600 focus:ring-0">
-              <span>Run test suite: <code class="text-brand-light font-mono text-[11px]">${tf}</code></span>
-            </label>
-          `;
-        });
-        verContainer.innerHTML = verHtml;
-      }
-    }
-
-    async function rerunAnalysis() {
-      const btn = document.getElementById('btn-rerun');
-      btn.innerHTML = `<span>⏳ Analyzing...</span>`;
-      setTimeout(() => {
-        btn.innerHTML = `<span>🔄 Re-run Analysis</span>`;
-        alert("Live impact analysis complete! All 3 affected components and verification plans are up-to-date with 100% evidence validity.");
-      }, 500);
     }
   </script>
 </body>

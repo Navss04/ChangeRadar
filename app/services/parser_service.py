@@ -46,23 +46,16 @@ def _get_source(source_lines: list[str], node: ast.AST) -> str:
 # Public API
 # ---------------------------------------------------------------------------
 
-def parse_python_file(file_path: str) -> list[ParsedSymbol]:
-    """Parse a Python file and return a list of ParsedSymbol objects.
+def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedSymbol]:
+    """Parse Python source code from a string into a list of ParsedSymbol objects.
 
     Recursively extracts functions, classes, methods, inner/nested functions,
     nested classes, and imports. Robust to syntax and encoding errors.
     """
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-            source = fh.read()
-    except OSError as exc:
-        logger.warning("Cannot read %s: %s", file_path, exc)
-        return []
-
-    try:
-        tree = ast.parse(source, filename=file_path)
+        tree = ast.parse(source, filename=filename)
     except (SyntaxError, ValueError) as exc:
-        logger.warning("Syntax or parse error in %s: %s", file_path, exc)
+        logger.warning("Syntax or parse error in %s: %s", filename, exc)
         return []
 
     source_lines = source.splitlines(keepends=True)
@@ -137,6 +130,22 @@ def parse_python_file(file_path: str) -> list[ParsedSymbol]:
 
     walk_scope(tree)
     return symbols
+
+
+def parse_python_file(file_path: str) -> list[ParsedSymbol]:
+    """Parse a Python file and return a list of ParsedSymbol objects.
+
+    Recursively extracts functions, classes, methods, inner/nested functions,
+    nested classes, and imports. Robust to syntax and encoding errors.
+    """
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+            source = fh.read()
+    except OSError as exc:
+        logger.warning("Cannot read %s: %s", file_path, exc)
+        return []
+
+    return parse_python_source(source, filename=file_path)
 
 
 def extract_all_calls_in_file(file_path: str) -> dict[str, list[str]]:

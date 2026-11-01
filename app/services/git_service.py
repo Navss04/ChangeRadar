@@ -88,3 +88,117 @@ def get_commit_hash(local_path: str, ref: str = "HEAD") -> str:
         raise ChangeRadarException(
             f"Unexpected error resolving ref '{ref}': {exc}"
         ) from exc
+
+
+def validate_commit_ref(local_path: str, ref: str) -> str:
+    """Validate that ref exists in local_path repository and return full 40-character SHA."""
+    return get_commit_hash(local_path, ref)
+
+
+def get_commit_file_changes(
+    local_path: str, base_commit: str, head_commit: str
+) -> dict:
+    """Extract classified file changes between two commits using git diff --name-status -M.
+
+    Detects modified, added, deleted, and renamed files.
+    Distinguishes Python files from non-Python files.
+    """
+    try:
+        repo = git.Repo(local_path)
+        # -M enables rename detection
+        diff_output: str = repo.git.diff("--name-status", "-M", base_commit, head_commit)
+    except git.exc.GitCommandError as exc:
+        raise ChangeRadarException(
+            f"Git diff failed between '{base_commit}' and '{head_commit}': {exc}"
+        ) from exc
+    except Exception as exc:
+        raise ChangeRadarException(
+            f"Unexpected error computing file changes: {exc}"
+        ) from exc
+
+    modified: list[str] = []
+    added: list[str] = []
+    deleted: list[str] = []
+    renamed: list[dict] = []
+    all_python: list[str] = []
+    non_python: list[str] = []
+
+    for raw_line in diff_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        parts = line.split("\t")
+        if not parts:
+            continue
+
+        status_code = parts[0]
+
+        if status_code.startswith("R") and len(parts) >= 3:
+            old_path = parts[1].replace("\\", "/")
+            new_path = parts[2].replace("\\", "/")
+            similarity = status_code[1:]
+            renamed.append({
+                "old_path": old_path,
+                "new_path": new_path,
+                "similarity": similarity,
+            })
+            if new_path.endswith(".py"):
+                all_python.append(new_path)
+            else:
+                non_python.append(new_path)
+
+        elif status_code.startswith("M") and len(parts) >= 2:
+            path = parts[1].replace("\\", "/")
+            modified.append(path)
+            if path.endswith(".py"):
+                all_python.append(path)
+            else:
+                non_python.append(path)
+
+        elif status_code.startswith("A") and len(parts) >= 2:
+            path = parts[1].replace("\\", "/")
+            added.append(path)
+            if path.endswith(".py"):
+                all_python.append(path)
+            else:
+                non_python.append(path)
+
+        elif status_code.startswith("D") and len(parts) >= 2:
+            path = parts[1].replace("\\", "/")
+            deleted.append(path)
+            if path.endswith(".py"):
+                all_python.append(path)
+            else:
+                non_python.append(path)
+
+        elif len(parts) >= 2:
+            # Fallback for copy (C) or other statuses
+            path = parts[-1].replace("\\", "/")
+            modified.append(path)
+            if path.endswith(".py"):
+                all_python.append(path)
+            else:
+                non_python.append(path)
+
+    return {
+        "modified": modified,
+        "added": added,
+        "deleted": deleted,
+        "renamed": renamed,
+        "all_python_files": list(dict.fromkeys(all_python)),
+        "non_python_files": list(dict.fromkeys(non_python)),
+    }
+
+
+def get_file_content_at_commit(
+    local_path: str, commit_ref: str, file_path: str
+) -> str | None:
+    """Retrieve raw file content at a specific commit using git show."""
+    try:
+        repo = git.Repo(local_path)
+        norm_path = file_path.replace("\\", "/")
+        return repo.git.show(f"{commit_ref}:{norm_path}")
+    except Exception as exc:
+        logger.debug("Could not read %s at %s: %s", file_path, commit_ref, exc)
+        return None
