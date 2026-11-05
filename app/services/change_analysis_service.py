@@ -180,6 +180,7 @@ class ChangeAnalysisService:
                     head_source=head_content,
                     file_path=fpath,
                     line_ranges=new_ranges,
+                    old_line_ranges=old_ranges,
                 )
             else:
                 # Fallback to DB symbols matching line ranges (e.g. simulated unit tests)
@@ -417,21 +418,23 @@ class ChangeAnalysisService:
                     })
 
         # 5. Multi-factor Explainable Risk Assessment
+        confirmed_tests = [t for t in recommended_tests if t.get("confidence") == "confirmed"]
         risk_data = assess_change_risk(
             modified_symbols=modified_symbols,
             affected_components=affected_components,
             configuration_changes=configuration_changes,
             file_changes=file_changes,
+            confirmed_tests=confirmed_tests,
         )
         overall_risk = risk_data["overall_risk"]
         risk_score = risk_data["risk_score"]
         risk_factors = risk_data["risk_factors"]
         summary_explanation = risk_data["summary_explanation"]
+        score_breakdown = risk_data.get("score_breakdown", {})
 
         # Suggested verification actions
         suggested_verifications = []
         # Prioritize confirmed tests
-        confirmed_tests = [t for t in recommended_tests if t.get("confidence") == "confirmed"]
         for t in (confirmed_tests or recommended_tests)[:5]:
             chain_str = f" via {' -> '.join(t.get('call_chain', []))}" if len(t.get("call_chain", [])) > 1 else ""
             suggested_verifications.append(
@@ -515,6 +518,7 @@ class ChangeAnalysisService:
             "head_commit_sha": head_sha,
             "overall_risk": overall_risk,
             "risk_score": risk_score,
+            "score_breakdown": score_breakdown,
             "risk_factors": risk_factors,
             "summary_explanation": summary_explanation,
             "diff_summary": {

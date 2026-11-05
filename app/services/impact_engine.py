@@ -44,72 +44,90 @@ def assess_change_risk(
     affected_components: list[Any],
     configuration_changes: list[dict[str, Any]],
     file_changes: dict[str, Any],
+    confirmed_tests: list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Calculate an explainable, multi-factor risk assessment.
+    """Calculate an explainable, deterministic multi-factor risk assessment.
 
-    Evaluates:
-    - Number of affected callers and downstream blast radius
-    - Maximum dependency traversal depth
-    - Public function modifications, signature changes, and deletions (breaking changes)
-    - Critical architectural module involvement (api, core, models, auth, etc.)
-    - Configuration and CI/CD workflow alterations
+    Formula:
+        TotalScore = clamp(0, 100, S_mod + S_aff + S_depth + S_api + S_crit - S_cov + S_cfg)
+
+    Factors:
+    - S_mod (Modified Symbols): 5 points per modified symbol (max 20)
+    - S_aff (Blast Radius): 0 (0 affected), 15 (1-3), 25 (4-7), 40 (8+ affected components)
+    - S_depth (Dependency Depth): 0 (0 hops), 5 (1 hop), 15 (2 hops), 30 (3+ hops)
+    - S_api (Public API & Breaking Changes): 50 (deleted public), 35 (signature changed), 15 (public modified)
+    - S_crit (Critical Modules): 20 if core/api/auth/models/payment/db/security touched, else 0
+    - S_cov (Confirmed Test Discount): -10 if confirmed tests exercise the changes, else 0
+    - S_cfg (Configuration & Non-Python): +25 (manifest), +15 (ci_cd), +15 (app_config)
+
+    Thresholds:
+    - High Risk: TotalScore >= 35 OR deleted public API
+    - Medium Risk: 15 <= TotalScore < 35 OR any affected components / modified symbols
+    - Low Risk: TotalScore < 15
     """
-    risk_score = 0
     risk_factors: list[str] = []
 
-    # 1. Breaking Changes and Public Interface Impact
+    # 1. Modified Symbols Baseline (S_mod)
+    num_mod = len(modified_symbols)
+    s_mod = min(20, num_mod * 5)
+    if num_mod > 0:
+        risk_factors.append(f"Symbol Modifications ({s_mod} pts): {num_mod} code symbol(s) modified.")
+
+    # 2. Breaking Changes and Public Interface Impact (S_api)
     deleted_public = [
         s for s in modified_symbols
         if s.get("change_type") == "deleted" and s.get("is_public", True)
     ]
-    if deleted_public:
-        names = ", ".join(f"'{s['name']}'" for s in deleted_public[:3])
-        risk_score += 50
-        risk_factors.append(
-            f"Breaking Change: Public symbol(s) {names} deleted; existing external or internal callers will fail."
-        )
-
     sig_changed = [
         s for s in modified_symbols
         if s.get("signature_changed") and s.get("is_public", True)
     ]
-    if sig_changed:
-        names = ", ".join(f"'{s['name']}'" for s in sig_changed[:3])
-        risk_score += 35
-        risk_factors.append(
-            f"Public Interface Altered: Parameter signature changed for {names}; may break existing caller contracts."
-        )
-
     public_modified = [
         s for s in modified_symbols
         if s.get("change_type") == "modified" and s.get("is_public", True) and not s.get("signature_changed")
     ]
-    if public_modified:
-        names = ", ".join(f"'{s['name']}'" for s in public_modified[:3])
-        risk_score += 15
+
+    s_api = 0
+    if deleted_public:
+        s_api = 50
+        names = ", ".join(f"'{s['name']}'" for s in deleted_public[:3])
         risk_factors.append(
-            f"Public Symbol Modified: Implementation changed in public function/method(s) {names}."
+            f"Breaking Change (50 pts): Public symbol(s) {names} deleted; existing external or internal callers will fail."
+        )
+    elif sig_changed:
+        s_api = 35
+        names = ", ".join(f"'{s['name']}'" for s in sig_changed[:3])
+        risk_factors.append(
+            f"Public Interface Altered (35 pts): Parameter signature changed for {names}; may break existing caller contracts."
+        )
+    elif public_modified:
+        s_api = 15
+        names = ", ".join(f"'{s['name']}'" for s in public_modified[:3])
+        risk_factors.append(
+            f"Public Symbol Modified (15 pts): Implementation changed in public function/method(s) {names}."
         )
 
-    # 2. Blast Radius (Number of Affected Components)
+    # 3. Blast Radius - Number of Affected Components (S_aff)
     num_affected = len(affected_components)
     if num_affected >= 8:
-        risk_score += 40
+        s_aff = 40
         risk_factors.append(
-            f"Large Blast Radius: {num_affected} downstream components impacted across the repository."
+            f"Large Blast Radius (40 pts): {num_affected} downstream components impacted across the repository."
         )
     elif num_affected >= 4:
-        risk_score += 25
+        s_aff = 25
         risk_factors.append(
-            f"Moderate Blast Radius: {num_affected} downstream components affected."
+            f"Moderate Blast Radius (25 pts): {num_affected} downstream components affected."
         )
     elif num_affected >= 1:
-        risk_score += 15
+        s_aff = 15
         risk_factors.append(
-            f"Localized Blast Radius: {num_affected} downstream component(s) affected."
+            f"Localized Blast Radius (15 pts): {num_affected} downstream component(s) affected."
         )
+    else:
+        s_aff = 0
 
-    # 3. Dependency Depth
+    # 4. Dependency Depth (S_depth)
     max_depth = 0
     for c in affected_components:
         dist = getattr(c, "distance", None) or (c.get("distance") if isinstance(c, dict) else 0) or 0
@@ -117,18 +135,20 @@ def assess_change_risk(
             max_depth = dist
 
     if max_depth >= 3:
-        risk_score += 30
+        s_depth = 30
         risk_factors.append(
-            f"Deep Transitive Ripple Effect: Changes propagate across {max_depth} architectural dependency hops."
+            f"Deep Transitive Ripple Effect (30 pts): Changes propagate across {max_depth} architectural dependency hops."
         )
     elif max_depth == 2:
-        risk_score += 15
-        risk_factors.append("Transitive Impact: Changes ripple to indirect callers (2 hops).")
+        s_depth = 15
+        risk_factors.append("Transitive Impact (15 pts): Changes ripple to indirect callers (2 hops).")
     elif max_depth == 1:
-        risk_score += 5
-        risk_factors.append("Direct Dependency: Affected components are immediate callers (1 hop).")
+        s_depth = 5
+        risk_factors.append("Direct Dependency (5 pts): Affected components are immediate callers (1 hop).")
+    else:
+        s_depth = 0
 
-    # 4. Critical Modules
+    # 5. Critical Modules (S_crit)
     critical_keywords = ("api", "auth", "payment", "billing", "core", "models", "db", "config", "security")
     all_affected_files = set()
     for s in modified_symbols:
@@ -142,37 +162,48 @@ def assess_change_risk(
 
     crit_hits = [f for f in all_affected_files if any(kw in f for kw in critical_keywords)]
     if crit_hits:
-        risk_score += 20
+        s_crit = 20
         sample_crits = ", ".join(crit_hits[:2])
-        risk_factors.append(f"Critical Path Involved: Architectural core module(s) impacted ({sample_crits}).")
+        risk_factors.append(f"Critical Path Involved (20 pts): Architectural core module(s) impacted ({sample_crits}).")
+    else:
+        s_crit = 0
 
-    # 5. Configuration & Non-Python Changes
+    # 6. Configuration & Non-Python Changes (S_cfg)
+    s_cfg = 0
     if configuration_changes:
         dep_configs = [c for c in configuration_changes if c.get("category") == "dependency_manifest"]
         ci_configs = [c for c in configuration_changes if c.get("category") == "ci_cd"]
         app_configs = [c for c in configuration_changes if c.get("category") == "app_config"]
 
         if dep_configs:
-            risk_score += 25
+            s_cfg += 25
             files = ", ".join(c["file_path"] for c in dep_configs[:2])
-            risk_factors.append(f"Package Manifest Altered ({files}); external dependencies or build pins modified.")
+            risk_factors.append(f"Package Manifest Altered (25 pts): External dependencies or build pins modified ({files}).")
         if ci_configs:
-            risk_score += 15
+            s_cfg += 15
             files = ", ".join(c["file_path"] for c in ci_configs[:2])
-            risk_factors.append(f"CI/CD Pipeline Modified ({files}); automated build and test runner altered.")
+            risk_factors.append(f"CI/CD Pipeline Modified (15 pts): Automated build and test runner altered ({files}).")
         if app_configs:
-            risk_score += 15
+            s_cfg += 15
             files = ", ".join(c["file_path"] for c in app_configs[:2])
-            risk_factors.append(f"Application Configuration Modified ({files}); runtime behavior may change.")
+            risk_factors.append(f"Application Configuration Modified (15 pts): Runtime behavior may change ({files}).")
 
-    # Classification
-    has_high_component = any(
-        (getattr(c, "risk_level", None) or (c.get("risk_level") if isinstance(c, dict) else "")) == "high"
-        for c in affected_components
-    )
-    if risk_score >= 35 or bool(deleted_public) or has_high_component:
+    # 7. Test Coverage Discount (S_cov)
+    tests_list = confirmed_tests or []
+    if tests_list and (num_affected > 0 or num_mod > 0):
+        s_cov = 10
+        risk_factors.append(f"Verified Test Coverage (-10 pts): {len(tests_list)} confirmed test suite(s) exercise affected code paths.")
+    else:
+        s_cov = 0
+
+    # Calculate Total Score
+    total_raw = s_mod + s_aff + s_depth + s_api + s_crit + s_cfg - s_cov
+    total_score = max(0, min(100, total_raw))
+
+    # Determine Classification
+    if total_score >= 35 or bool(deleted_public):
         overall_risk = "high"
-    elif risk_score >= 15 or affected_components or modified_symbols:
+    elif total_score >= 15 or affected_components or modified_symbols:
         overall_risk = "medium"
     else:
         overall_risk = "low"
@@ -189,7 +220,7 @@ def assess_change_risk(
             cats = ", ".join(set(c.get("category_label", "Config") for c in configuration_changes))
             summary_explanation = (
                 f"No Python code symbol modifications detected. Identified {len(configuration_changes)} "
-                f"configuration change(s) ({cats}). Overall risk classified as {overall_risk.upper()}."
+                f"configuration change(s) ({cats}). Overall risk classified as {overall_risk.upper()} (score: {total_score}/100)."
             )
         else:
             summary_explanation = "No Python code symbol modifications detected between the specified commits."
@@ -199,14 +230,24 @@ def assess_change_risk(
             mod_names += f" and {len(modified_symbols) - 4} more"
         summary_explanation = (
             f"Modifications in {mod_names} result in {num_affected} affected downstream component(s) "
-            f"across {max_depth or 1} dependency hop(s). Risk classified as {overall_risk.upper()}."
+            f"across {max_depth or 1} dependency hop(s). Risk classified as {overall_risk.upper()} (score: {total_score}/100)."
         )
 
     return {
         "overall_risk": overall_risk,
-        "risk_score": min(1.0, round(risk_score / 100.0, 2)),
+        "risk_score": min(1.0, round(total_score / 100.0, 2)),
         "risk_factors": risk_factors,
         "summary_explanation": summary_explanation,
+        "score_breakdown": {
+            "modified_symbols": s_mod,
+            "affected_components": s_aff,
+            "dependency_depth": s_depth,
+            "public_api": s_api,
+            "critical_modules": s_crit,
+            "configuration": s_cfg,
+            "test_coverage_discount": -s_cov,
+            "total_score": total_score,
+        },
     }
 
 
@@ -268,6 +309,9 @@ class ImpactEngine:
                     continue
 
                 for caller_id in rev_graph.successors(current_id):
+                    if caller_id == mod_id:
+                        continue  # Never include modified symbol as its own affected dependent
+
                     next_depth = depth + 1
                     next_path = path + [caller_id]
 
@@ -319,6 +363,17 @@ class ImpactEngine:
             else:
                 rel = "Direct Caller" if distance == 1 else f"Transitive Caller ({distance} hops)"
 
+            # Determine confidence from the edge in the graph
+            is_inferred = False
+            for i in range(len(id_path) - 1):
+                c_id = id_path[i + 1]
+                t_id = id_path[i]
+                edge_data = dependency_graph.graph.get_edge_data(c_id, t_id, {})
+                if edge_data.get("confidence") == "inferred":
+                    is_inferred = True
+                    break
+            conf = "heuristic" if is_inferred else "confirmed"
+
             finding = ImpactFindingResult(
                 symbol_id=affected_id,
                 symbol_name=sym_name,
@@ -329,7 +384,7 @@ class ImpactEngine:
                 distance=distance,
                 path=named_path,
                 explanation=explanation,
-                confidence="confirmed",
+                confidence=conf,
                 relationship=rel,
                 start_line=start_l,
                 end_line=end_l,
@@ -337,7 +392,7 @@ class ImpactEngine:
                     "hop_distance": distance,
                     "call_chain": named_path,
                     "source_modified_symbol": named_path[0] if named_path else "",
-                    "confidence": "confirmed",
+                    "confidence": conf,
                 },
             )
 
@@ -345,6 +400,16 @@ class ImpactEngine:
                 tests.append(finding)
             else:
                 findings.append(finding)
+
+        # Deduplicate tests by (symbol_name, file_path)
+        seen_test_keys: set[tuple[str, str]] = set()
+        deduped_tests: list[ImpactFindingResult] = []
+        for t in tests:
+            t_key = (t.symbol_name, t.file_path)
+            if t_key not in seen_test_keys:
+                seen_test_keys.add(t_key)
+                deduped_tests.append(t)
+        tests = deduped_tests
 
         # Sort findings: high risk first, then by distance
         risk_order = {"high": 0, "medium": 1, "low": 2}

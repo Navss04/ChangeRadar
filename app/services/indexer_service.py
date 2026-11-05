@@ -155,10 +155,13 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         # ---- Step 6: build dependency graph -------------------------------
         graph = DependencyGraph()
         for sym_id in symbol_map.values():
-            graph.add_symbol(sym_id, {})
+            graph.add_symbol(sym_id, {"is_recursive": False})
+
+        repo_seen_edges: set[tuple[str, str]] = set()
 
         for abs_path, parsed in file_symbols.items():
             rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
+            file_dir = os.path.dirname(rel_path).replace("\\", "/")
             try:
                 with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
                     f_content = fh.read()
@@ -168,8 +171,6 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
             except Exception:
                 calls_by_sym = parser_service.extract_all_calls_in_file(abs_path)
                 imports = {}
-
-            seen_edges: set[tuple[str, str]] = set()
 
             for sym in parsed:
                 if sym.symbol_type not in ("function", "method"):
@@ -193,33 +194,59 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
                         import_info = imports.get(called_name)
 
                     callee_id = None
+                    confidence = "confirmed"
 
                     # 1. Local symbol in the same file
                     local_id = symbol_map.get((rel_path, called_name))
-                    if local_id and local_id != caller_id:
+                    if local_id == caller_id:
+                        # Recursive self-call detected
+                        graph.graph.nodes[caller_id]["is_recursive"] = True
+                        continue
+
+                    if local_id:
                         callee_id = local_id
+                        confidence = "confirmed"
 
-                    # 2. Match via import
+                    # 2. Match via import (handles relative & absolute imports)
                     elif import_info:
-                        mod_path = import_info["module"].replace(".", "/")
-                        for (f_p, s_n), c_id in symbol_map.items():
-                            if (mod_path in f_p or f_p.startswith(mod_path)) and (s_n == called_name or s_n == import_info["name"]):
-                                if c_id != caller_id:
-                                    callee_id = c_id
-                                    break
+                        level = import_info.get("level", 0)
+                        mod_name = import_info.get("module", "")
 
-                    # 3. Fallback to candidate list
+                        if level > 0:
+                            # Relative import (e.g., from .models or from ..core)
+                            dir_parts = [p for p in file_dir.split("/") if p]
+                            target_parts = dir_parts[:max(0, len(dir_parts) - (level - 1))]
+                            if mod_name:
+                                target_parts.extend(mod_name.split("."))
+                            resolved_prefix = "/".join(target_parts)
+                        else:
+                            resolved_prefix = mod_name.replace(".", "/")
+
+                        for (f_p, s_n), c_id in symbol_map.items():
+                            f_p_norm = f_p.replace("\\", "/").rstrip(".py")
+                            if (resolved_prefix in f_p_norm or f_p_norm.endswith(resolved_prefix)) and (s_n == called_name or s_n == import_info["name"]):
+                                if c_id == caller_id:
+                                    graph.graph.nodes[caller_id]["is_recursive"] = True
+                                else:
+                                    callee_id = c_id
+                                    confidence = "confirmed"
+                                break
+
+                    # 3. Fallback to candidate list (inferred / heuristic)
                     if not callee_id:
                         candidates = name_to_ids.get(called_name)
                         if candidates:
                             for cand in candidates:
-                                if cand != caller_id:
+                                if cand == caller_id:
+                                    graph.graph.nodes[caller_id]["is_recursive"] = True
+                                else:
                                     callee_id = cand
+                                    confidence = "inferred"
                                     break
 
-                    if callee_id and (caller_id, callee_id) not in seen_edges:
-                        seen_edges.add((caller_id, callee_id))
-                        graph.add_dependency(caller_id, callee_id, "calls")
+                    if callee_id and (caller_id, callee_id) not in repo_seen_edges:
+                        repo_seen_edges.add((caller_id, callee_id))
+                        graph.add_dependency(caller_id, callee_id, "calls", confidence=confidence)
                         dep = Dependency(
                             id=str(uuid.uuid4()),
                             repository_id=repo_id,

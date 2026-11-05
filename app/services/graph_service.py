@@ -28,9 +28,11 @@ class DependencyGraph:
         """Add a symbol node with the given metadata."""
         self.graph.add_node(symbol_id, **metadata)
 
-    def add_dependency(self, caller_id: str, callee_id: str, dep_type: str) -> None:
-        """Add a directed edge caller → callee with the given dependency type."""
-        self.graph.add_edge(caller_id, callee_id, dep_type=dep_type)
+    def add_dependency(
+        self, caller_id: str, callee_id: str, dep_type: str, confidence: str = "confirmed"
+    ) -> None:
+        """Add a directed edge caller → callee with the given dependency type and confidence."""
+        self.graph.add_edge(caller_id, callee_id, dep_type=dep_type, confidence=confidence)
 
     # ------------------------------------------------------------------
     # Querying
@@ -42,19 +44,22 @@ class DependencyGraph:
         A node X is a dependent of Y if there is a directed path X → Y in the
         graph (i.e. X calls Y directly or transitively).  We find these by
         doing a BFS on the *reversed* graph starting from symbol_id.
+        Excludes self-loops.
         """
         if symbol_id not in self.graph:
             return []
 
         reversed_graph = self.graph.reverse(copy=False)
-        return self._bfs(reversed_graph, symbol_id, depth)
+        deps = self._bfs(reversed_graph, symbol_id, depth)
+        return [d for d in deps if d != symbol_id]
 
     def get_dependencies(self, symbol_id: str, depth: int = 3) -> list[str]:
         """Return all nodes that *symbol_id* depends on up to *depth* hops."""
         if symbol_id not in self.graph:
             return []
 
-        return self._bfs(self.graph, symbol_id, depth)
+        deps = self._bfs(self.graph, symbol_id, depth)
+        return [d for d in deps if d != symbol_id]
 
     # ------------------------------------------------------------------
     # Impact analysis
@@ -63,8 +68,8 @@ class DependencyGraph:
     def get_affected_symbols(
         self, changed_symbol_ids: list[str], depth: int = 3
     ) -> list[str]:
-        """Return the deduplicated union of dependents for all changed symbols."""
-        seen: set[str] = set()
+        """Return the deduplicated union of dependents for all changed symbols (excluding changed symbols)."""
+        seen: set[str] = set(changed_symbol_ids)
         result: list[str] = []
         for sym_id in changed_symbol_ids:
             for dep in self.get_dependents(sym_id, depth=depth):

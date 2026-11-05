@@ -106,7 +106,36 @@ def get_standard_scenarios() -> List[EvaluationScenario]:
         },
     )
 
-    return [scenario_shipping, scenario_auth]
+    scenario_payment = EvaluationScenario(
+        name="Payment Processing & Webhooks",
+        description="Modification to process_payment() affecting checkout, billing receipt, and refund webhooks",
+        modified_symbol="process_payment",
+        symbols=[
+            {"name": "process_payment", "file": "src/payments/gateway.py", "doc": "Charges credit card or payment method via Stripe SDK"},
+            {"name": "checkout_pipeline", "file": "src/orders/checkout.py", "doc": "Executes shopping cart payment and creates order"},
+            {"name": "send_receipt_webhook", "file": "src/webhooks/receipt.py", "doc": "Dispatches async invoice webhook to customer portal"},
+            {"name": "refund_transaction", "file": "src/payments/refund.py", "doc": "Executes partial or full card refund against payment"},
+            {"name": "test_checkout_payment", "file": "tests/test_checkout.py", "doc": "Unit and integration tests for checkout payment charge"},
+            {"name": "test_webhook_delivery", "file": "tests/test_webhooks.py", "doc": "Tests receipt webhook delivery and retry logic"},
+            {"name": "unrelated_logger", "file": "src/common/logger.py", "doc": "Configures standard logging output"},
+        ],
+        dependencies=[
+            ("checkout_pipeline", "process_payment", "calls"),
+            ("send_receipt_webhook", "checkout_pipeline", "calls"),
+            ("refund_transaction", "process_payment", "calls"),
+            ("test_checkout_payment", "process_payment", "calls"),
+            ("test_webhook_delivery", "send_receipt_webhook", "calls"),
+        ],
+        ground_truth_impacted={
+            "checkout_pipeline",
+            "send_receipt_webhook",
+            "refund_transaction",
+            "test_checkout_payment",
+            "test_webhook_delivery",
+        },
+    )
+
+    return [scenario_shipping, scenario_auth, scenario_payment]
 
 
 class BenchmarkRunner:

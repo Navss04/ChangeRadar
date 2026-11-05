@@ -333,7 +333,7 @@
                 <th class="py-3 px-4 text-right">Avg Latency</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-slate-800 font-mono">
+            <tbody id="benchmark-table-body" class="divide-y divide-slate-800 font-mono">
               <tr class="hover:bg-slate-800/30 transition">
                 <td class="py-3.5 px-4 font-sans font-medium text-slate-200">1. Static Dependency Only</td>
                 <td class="py-3.5 px-3 text-center text-emerald-400 font-bold">1.00</td>
@@ -377,6 +377,7 @@
 
     document.addEventListener('DOMContentLoaded', () => {
       loadIndexedRepositories();
+      loadLiveBenchmarkMetrics();
     });
 
     function switchTab(tabId) {
@@ -395,6 +396,41 @@
       });
 
       document.getElementById('tab-' + tabId).classList.remove('hidden');
+      if (tabId === 'benchmark') {
+        loadLiveBenchmarkMetrics();
+      }
+    }
+
+    async function loadLiveBenchmarkMetrics() {
+      try {
+        const resp = await fetch('/api/v1/analysis/benchmark');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!Array.isArray(data) || data.length === 0) return;
+        const tbody = document.getElementById('benchmark-table-body');
+        if (!tbody) return;
+        tbody.innerHTML = '';
+        data.forEach((row) => {
+          const isHybrid = row.model_name.includes('Hybrid');
+          const tr = document.createElement('tr');
+          tr.className = isHybrid 
+            ? 'bg-blue-950/30 hover:bg-blue-950/50 transition border-l-4 border-blue-500' 
+            : 'hover:bg-slate-800/30 transition';
+          tr.innerHTML = `
+            <td class="py-3.5 px-4 font-sans ${isHybrid ? 'font-bold text-white' : 'font-medium text-slate-200'}">${row.model_name}</td>
+            <td class="py-3.5 px-3 text-center text-emerald-400 font-bold">${row.precision_at_3.toFixed(2)}</td>
+            <td class="py-3.5 px-3 text-center text-${row.precision_at_5 >= 0.95 ? 'emerald' : 'sky'}-400 font-bold">${row.precision_at_5.toFixed(2)}</td>
+            <td class="py-3.5 px-3 text-center text-slate-300">${row.recall_at_3.toFixed(2)}</td>
+            <td class="py-3.5 px-3 text-center text-${row.recall_at_5 >= 0.95 ? 'emerald' : 'sky'}-400 font-bold">${row.recall_at_5.toFixed(2)}</td>
+            <td class="py-3.5 px-4 text-center text-emerald-400 ${isHybrid ? 'font-bold' : ''}">${(row.evidence_validity * 100).toFixed(1)}%</td>
+            <td class="py-3.5 px-4 text-center text-emerald-400 ${isHybrid ? 'font-bold' : ''}">${(row.unsupported_claim_rate * 100).toFixed(1)}%</td>
+            <td class="py-3.5 px-4 text-right ${isHybrid ? 'text-purple-400 font-bold' : 'text-slate-400'}">${row.avg_latency_ms.toFixed(2)} ms</td>
+          `;
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        console.warn('Live benchmark fetch error:', e);
+      }
     }
 
     async function loadIndexedRepositories(selectId = null) {

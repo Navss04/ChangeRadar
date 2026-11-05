@@ -21,11 +21,15 @@ NEW_FILE_HEADER = re.compile(r"^new file mode")
 def parse_unified_diff_detailed(diff_text: str) -> dict[str, dict[str, Any]]:
     """Parse unified diff text into rich per-file metadata including old and new line ranges.
 
+    Accurately distinguishes added, deleted, and modified line ranges without
+    creating phantom line overlaps when lines are purely added or deleted.
+
     Returns dict mapping file_path -> {
         "file_path": str,
         "old_path": str | None,
         "new_line_ranges": list[tuple[int, int]],
         "old_line_ranges": list[tuple[int, int]],
+        "hunks": list[dict[str, Any]],
         "is_new": bool,
         "is_deleted": bool,
         "is_renamed": bool,
@@ -33,6 +37,7 @@ def parse_unified_diff_detailed(diff_text: str) -> dict[str, dict[str, Any]]:
     """
     file_details: dict[str, dict[str, Any]] = {}
     current_key: str | None = None
+    current_hunk: dict[str, Any] | None = None
 
     for line in diff_text.splitlines():
         file_match = DIFF_FILE_HEADER.match(line)
@@ -40,12 +45,14 @@ def parse_unified_diff_detailed(diff_text: str) -> dict[str, dict[str, Any]]:
             old_p = file_match.group(1).replace("\\", "/")
             new_p = file_match.group(2).replace("\\", "/")
             current_key = new_p
+            current_hunk = None
             if current_key not in file_details:
                 file_details[current_key] = {
                     "file_path": new_p,
                     "old_path": old_p if old_p != new_p else None,
                     "new_line_ranges": [],
                     "old_line_ranges": [],
+                    "hunks": [],
                     "is_new": False,
                     "is_deleted": False,
                     "is_renamed": old_p != new_p,
@@ -86,21 +93,36 @@ def parse_unified_diff_detailed(diff_text: str) -> dict[str, dict[str, Any]]:
             new_count_str = hunk_match.group(4)
             new_count = int(new_count_str) if new_count_str is not None else 1
 
-            # New line range (head commit)
-            if new_count == 0:
-                new_r = (max(1, new_start), max(1, new_start))
-            else:
-                new_r = (new_start, new_start + new_count - 1)
-            info["new_line_ranges"].append(new_r)
+            # Only append actual modified/added line spans in new version
+            new_r = (new_start, new_start + new_count - 1) if new_count > 0 else None
+            if new_r:
+                info["new_line_ranges"].append(new_r)
 
-            # Old line range (base commit)
-            if old_count == 0:
-                old_r = (max(1, old_start), max(1, old_start))
-            else:
-                old_r = (old_start, old_start + old_count - 1)
-            info["old_line_ranges"].append(old_r)
+            # Only append actual modified/deleted line spans in old version
+            old_r = (old_start, old_start + old_count - 1) if old_count > 0 else None
+            if old_r:
+                info["old_line_ranges"].append(old_r)
 
-    # Merge ranges for each file
+            current_hunk = {
+                "old_start": old_start,
+                "old_count": old_count,
+                "new_start": new_start,
+                "new_count": new_count,
+                "old_range": old_r,
+                "new_range": new_r,
+                "added_lines": [],
+                "deleted_lines": [],
+            }
+            info["hunks"].append(current_hunk)
+            continue
+
+        if current_hunk is not None:
+            if line.startswith("+") and not line.startswith("+++"):
+                current_hunk["added_lines"].append(line[1:])
+            elif line.startswith("-") and not line.startswith("---"):
+                current_hunk["deleted_lines"].append(line[1:])
+
+    # Merge consecutive/overlapping ranges for each file
     for fpath, info in file_details.items():
         for r_key in ("new_line_ranges", "old_line_ranges"):
             raw_ranges = info[r_key]

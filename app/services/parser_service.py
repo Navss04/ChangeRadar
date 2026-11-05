@@ -21,6 +21,11 @@ class ParsedSymbol:
     docstring: Optional[str]
     source_code: str
     parent_class: Optional[str] = None   # only set for methods
+    parent_function: Optional[str] = None # set for nested/inner functions
+    body_start_line: Optional[int] = None # line where implementation statements begin
+    docstring_start_line: Optional[int] = None
+    docstring_end_line: Optional[int] = None
+    ast_node: Optional[ast.AST] = None
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +47,24 @@ def _get_source(source_lines: list[str], node: ast.AST) -> str:
     return textwrap.dedent(segment)
 
 
+def is_docstring_statement(stmt: ast.AST) -> bool:
+    """Check if an AST statement is a docstring expression."""
+    return isinstance(stmt, ast.Expr) and isinstance(getattr(stmt, "value", None), (ast.Constant, ast.Str))
+
+
+def get_executable_ast_dumps(node: ast.AST | None) -> list[str]:
+    """Return AST dumps of all non-docstring executable statements."""
+    if not node or not hasattr(node, "body"):
+        return []
+    dumps = []
+    for idx, s in enumerate(node.body):
+        # Skip docstring if it's the first statement
+        if idx == 0 and is_docstring_statement(s):
+            continue
+        dumps.append(ast.dump(s))
+    return dumps
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -61,7 +84,11 @@ def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedS
     source_lines = source.splitlines(keepends=True)
     symbols: list[ParsedSymbol] = []
 
-    def walk_scope(parent_node: ast.AST, current_class: str | None = None) -> None:
+    def walk_scope(
+        parent_node: ast.AST,
+        current_class: str | None = None,
+        current_function: str | None = None,
+    ) -> None:
         for node in ast.iter_child_nodes(parent_node):
             # ---- Imports ---------------------------------------------------
             if isinstance(node, ast.Import):
@@ -75,6 +102,7 @@ def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedS
                             signature=None,
                             docstring=None,
                             source_code=_get_source(source_lines, node),
+                            ast_node=node,
                         )
                     )
 
@@ -91,12 +119,26 @@ def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedS
                             signature=None,
                             docstring=None,
                             source_code=_get_source(source_lines, node),
+                            ast_node=node,
                         )
                     )
 
             # ---- Classes (and nested classes) ------------------------------
             elif isinstance(node, ast.ClassDef):
                 full_cls_name = f"{current_class}.{node.name}" if current_class else node.name
+
+                doc_start = None
+                doc_end = None
+                body_start = node.lineno
+                if node.body:
+                    first = node.body[0]
+                    if is_docstring_statement(first):
+                        doc_start = first.lineno
+                        doc_end = getattr(first, "end_lineno", first.lineno)
+                        body_start = node.body[1].lineno if len(node.body) > 1 else doc_end
+                    else:
+                        body_start = first.lineno
+
                 symbols.append(
                     ParsedSymbol(
                         name=node.name,
@@ -107,13 +149,31 @@ def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedS
                         docstring=ast.get_docstring(node),
                         source_code=_get_source(source_lines, node),
                         parent_class=current_class,
+                        parent_function=current_function,
+                        body_start_line=body_start,
+                        docstring_start_line=doc_start,
+                        docstring_end_line=doc_end,
+                        ast_node=node,
                     )
                 )
-                walk_scope(node, current_class=full_cls_name)
+                walk_scope(node, current_class=full_cls_name, current_function=None)
 
             # ---- Functions and Methods (including nested) ------------------
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 sym_type = "method" if current_class else "function"
+
+                doc_start = None
+                doc_end = None
+                body_start = node.lineno
+                if node.body:
+                    first = node.body[0]
+                    if is_docstring_statement(first):
+                        doc_start = first.lineno
+                        doc_end = getattr(first, "end_lineno", first.lineno)
+                        body_start = node.body[1].lineno if len(node.body) > 1 else doc_end
+                    else:
+                        body_start = first.lineno
+
                 symbols.append(
                     ParsedSymbol(
                         name=node.name,
@@ -124,9 +184,14 @@ def parse_python_source(source: str, filename: str = "<string>") -> list[ParsedS
                         docstring=ast.get_docstring(node),
                         source_code=_get_source(source_lines, node),
                         parent_class=current_class,
+                        parent_function=current_function,
+                        body_start_line=body_start,
+                        docstring_start_line=doc_start,
+                        docstring_end_line=doc_end,
+                        ast_node=node,
                     )
                 )
-                walk_scope(node, current_class=current_class)
+                walk_scope(node, current_class=current_class, current_function=node.name)
 
     walk_scope(tree)
     return symbols
@@ -214,6 +279,7 @@ def extract_imports_and_calls(source: str, filename: str = "<string>") -> dict[s
                 }
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
+            level = getattr(node, "level", 0)
             for alias in node.names:
                 asname = alias.asname or alias.name
                 full_tgt = f"{mod}.{alias.name}" if mod else alias.name
@@ -221,6 +287,7 @@ def extract_imports_and_calls(source: str, filename: str = "<string>") -> dict[s
                     "module": mod,
                     "name": alias.name,
                     "full": full_tgt,
+                    "level": level,
                 }
 
     # 2. Walk functions and methods with scope tracking
@@ -277,11 +344,13 @@ def diff_python_symbols(
     head_source: str | None,
     file_path: str,
     line_ranges: list[tuple[int, int]] | None = None,
+    old_line_ranges: list[tuple[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Accurately identify added, deleted, and modified functions, classes, and methods.
 
-    Compares AST symbol structures between base and head source versions, correlating
-    line ranges from git diffs with innermost modified methods and classes.
+    Compares AST symbol structures between base and head source versions, isolating
+    executable implementation changes from documentation/docstring updates and correlating
+    line ranges from git diffs with innermost modified methods, nested functions, and classes.
     """
     base_syms = parse_python_source(base_source, filename=file_path) if base_source is not None else []
     head_syms = parse_python_source(head_source, filename=file_path) if head_source is not None else []
@@ -290,10 +359,14 @@ def diff_python_symbols(
     base_syms = [s for s in base_syms if s.symbol_type in ("function", "method", "class")]
     head_syms = [s for s in head_syms if s.symbol_type in ("function", "method", "class")]
 
-    # Build key -> ParsedSymbol
+    # Build key -> ParsedSymbol with nested scope support
     def symbol_key(s: ParsedSymbol) -> str:
+        if s.parent_class and s.parent_function:
+            return f"{s.parent_class}.{s.parent_function}.{s.name}"
         if s.parent_class:
             return f"{s.parent_class}.{s.name}"
+        if s.parent_function:
+            return f"{s.parent_function}.{s.name}"
         return s.name
 
     base_map = {symbol_key(s): s for s in base_syms}
@@ -342,80 +415,187 @@ def diff_python_symbols(
             })
 
     # 3. Modified symbols (present in both base and head)
-    ranges = line_ranges or []
+    def get_class_level_dumps(node: ast.AST | None) -> list[str]:
+        if not node or not hasattr(node, "body"):
+            return []
+        dumps = []
+        for idx, s in enumerate(node.body):
+            if idx == 0 and is_docstring_statement(s):
+                continue
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            dumps.append(ast.dump(s))
+        return dumps
+
     for key, h_sym in head_map.items():
         if key not in base_map:
             continue
         b_sym = base_map[key]
 
-        # Check line overlap if line_ranges provided
-        overlaps = False
-        if ranges:
-            for start, end in ranges:
-                if h_sym.start_line <= end and h_sym.end_line >= start:
-                    overlaps = True
-                    break
-        else:
-            # If no line ranges provided, check text or signature difference
-            overlaps = (h_sym.source_code.strip() != b_sym.source_code.strip())
-
         sig_changed = (h_sym.signature != b_sym.signature)
-        body_changed = (h_sym.source_code.strip() != b_sym.source_code.strip())
 
-        if overlaps or sig_changed or body_changed:
-            is_pub = not h_sym.name.startswith("_") or h_sym.name in ("__init__", "__call__")
-            results.append({
-                "id": f"{file_path}::{key}",
-                "name": h_sym.name,
-                "qualified_name": key,
-                "file_path": file_path,
-                "symbol_type": h_sym.symbol_type,
-                "change_type": "modified",
-                "parent_class": h_sym.parent_class,
-                "start_line": h_sym.start_line,
-                "end_line": h_sym.end_line,
-                "signature": h_sym.signature or "",
-                "signature_changed": sig_changed,
-                "is_public": is_pub,
-                "explanation": (
-                    f"Signature altered: {h_sym.signature}" if sig_changed
-                    else f"{h_sym.symbol_type.capitalize()} '{key}' implementation modified."
-                ),
-            })
+        if h_sym.symbol_type == "class":
+            # Class-level modifications (bases, decorators, non-method statements)
+            h_bases = [ast.dump(b) for b in getattr(h_sym.ast_node, "bases", [])]
+            b_bases = [ast.dump(b) for b in getattr(b_sym.ast_node, "bases", [])]
+            h_decos = [ast.dump(d) for d in getattr(h_sym.ast_node, "decorator_list", [])]
+            b_decos = [ast.dump(d) for d in getattr(b_sym.ast_node, "decorator_list", [])]
+            bases_changed = (h_bases != b_bases)
+            deco_changed = (h_decos != b_decos)
+            stmts_changed = (get_class_level_dumps(h_sym.ast_node) != get_class_level_dumps(b_sym.ast_node))
+            class_impl_changed = bases_changed or deco_changed or stmts_changed
 
-    # Disambiguate classes vs methods:
-    # If a class is marked modified solely because one of its inner methods was modified,
-    # avoid reporting the enclosing class unless lines outside its methods were modified.
+            if not class_impl_changed:
+                continue
+
+            if line_ranges:
+                # Find inner methods in head
+                inner_methods = [
+                    m for m in head_syms
+                    if m.symbol_type == "method" and m.parent_class == h_sym.name
+                ]
+                method_line_spans = [(m.start_line, m.end_line) for m in inner_methods]
+                hit_outside = False
+                for r_start, r_end in line_ranges:
+                    if h_sym.start_line <= r_end and h_sym.end_line >= r_start:
+                        ov_start = max(h_sym.start_line, r_start)
+                        ov_end = min(h_sym.end_line, r_end)
+                        for l in range(ov_start, ov_end + 1):
+                            if not any(ms <= l <= me for ms, me in method_line_spans):
+                                hit_outside = True
+                                break
+                    if hit_outside:
+                        break
+                if not hit_outside:
+                    continue
+
+        else:
+            # Function or Method modifications
+            ast_changed = (get_executable_ast_dumps(h_sym.ast_node) != get_executable_ast_dumps(b_sym.ast_node))
+
+            # If executable AST and signature are identical, this is purely a docstring/comment change
+            if not sig_changed and not ast_changed:
+                continue
+
+            # Verify line intersection with executable body / signature if line ranges provided
+            if line_ranges or old_line_ranges:
+                hit_impl = False
+                if line_ranges:
+                    for r_start, r_end in line_ranges:
+                        if h_sym.start_line <= r_end and h_sym.end_line >= r_start:
+                            ov_start = max(h_sym.start_line, r_start)
+                            ov_end = min(h_sym.end_line, r_end)
+                            if h_sym.docstring_start_line and h_sym.docstring_end_line:
+                                for l in range(ov_start, ov_end + 1):
+                                    if not (h_sym.docstring_start_line <= l <= h_sym.docstring_end_line):
+                                        hit_impl = True
+                                        break
+                            else:
+                                hit_impl = True
+                        if hit_impl:
+                            break
+
+                if not hit_impl and old_line_ranges:
+                    for r_start, r_end in old_line_ranges:
+                        if b_sym.start_line <= r_end and b_sym.end_line >= r_start:
+                            ov_start = max(b_sym.start_line, r_start)
+                            ov_end = min(b_sym.end_line, r_end)
+                            if b_sym.docstring_start_line and b_sym.docstring_end_line:
+                                for l in range(ov_start, ov_end + 1):
+                                    if not (b_sym.docstring_start_line <= l <= b_sym.docstring_end_line):
+                                        hit_impl = True
+                                        break
+                            else:
+                                hit_impl = True
+                        if hit_impl:
+                            break
+
+                if not hit_impl:
+                    continue
+
+        is_pub = not h_sym.name.startswith("_") or h_sym.name in ("__init__", "__call__")
+        results.append({
+            "id": f"{file_path}::{key}",
+            "name": h_sym.name,
+            "qualified_name": key,
+            "file_path": file_path,
+            "symbol_type": h_sym.symbol_type,
+            "change_type": "modified",
+            "parent_class": h_sym.parent_class,
+            "parent_function": h_sym.parent_function,
+            "start_line": h_sym.start_line,
+            "end_line": h_sym.end_line,
+            "signature": h_sym.signature or "",
+            "signature_changed": sig_changed,
+            "is_public": is_pub,
+            "explanation": (
+                f"Signature altered: {h_sym.signature}" if sig_changed
+                else f"{h_sym.symbol_type.capitalize()} '{key}' implementation modified."
+            ),
+        })
+
+    # Disambiguation filter:
+    # 1. Classes vs Methods: Don't report class if only inner methods were modified and no outside lines changed
     modified_method_keys = {
         s["qualified_name"] for s in results
-        if s["symbol_type"] == "method" and s["change_type"] == "modified"
+        if s["symbol_type"] == "method" and s["change_type"] in ("modified", "added", "deleted")
+    }
+
+    # 2. Outer vs Inner Functions: Don't report outer function if only nested function changed
+    nested_function_keys = {
+        s["qualified_name"] for s in results
+        if s.get("parent_function") and s["change_type"] in ("modified", "added", "deleted")
     }
 
     final_results: list[dict[str, Any]] = []
     for s in results:
         if s["symbol_type"] == "class" and s["change_type"] == "modified":
             cls_name = s["name"]
-            has_modified_method = any(k.startswith(f"{cls_name}.") for k in modified_method_keys)
-            # Check if diff hit lines outside inner methods
-            if ranges and has_modified_method:
-                # Find inner methods in head
+            has_mod_method = any(k.startswith(f"{cls_name}.") for k in modified_method_keys)
+            if has_mod_method:
                 inner_methods = [
                     h for h in head_syms
                     if h.symbol_type == "method" and h.parent_class == cls_name
                 ]
                 method_line_spans = [(m.start_line, m.end_line) for m in inner_methods]
                 outside_lines_modified = False
-                for r_start, r_end in ranges:
-                    if s["start_line"] <= r_end and s["end_line"] >= r_start:
-                        # Check if any modified line is not within an inner method
-                        for line in range(max(s["start_line"], r_start), min(s["end_line"], r_end) + 1):
-                            if not any(m_start <= line <= m_end for m_start, m_end in method_line_spans):
-                                outside_lines_modified = True
-                                break
-                    if outside_lines_modified:
-                        break
-                if not outside_lines_modified:
-                    continue  # Class body itself wasn't changed; its method was
+                all_ranges = (line_ranges or []) + (old_line_ranges or [])
+                if all_ranges:
+                    for r_start, r_end in all_ranges:
+                        if s["start_line"] <= r_end and s["end_line"] >= r_start:
+                            for line in range(max(s["start_line"], r_start), min(s["end_line"], r_end) + 1):
+                                if not any(ms <= line <= me for ms, me in method_line_spans):
+                                    outside_lines_modified = True
+                                    break
+                        if outside_lines_modified:
+                            break
+                    if not outside_lines_modified:
+                        continue
+                else:
+                    continue
+
+        elif s["symbol_type"] == "function" and s["change_type"] == "modified":
+            fn_name = s["name"]
+            has_nested = any(k.startswith(f"{fn_name}.") or s.get("parent_function") for k in nested_function_keys)
+            if has_nested:
+                inner_funcs = [
+                    h for h in head_syms
+                    if h.parent_function == fn_name
+                ]
+                func_spans = [(m.start_line, m.end_line) for m in inner_funcs]
+                outside_lines = False
+                all_ranges = (line_ranges or []) + (old_line_ranges or [])
+                if all_ranges and func_spans:
+                    for r_start, r_end in all_ranges:
+                        if s["start_line"] <= r_end and s["end_line"] >= r_start:
+                            for line in range(max(s["start_line"], r_start), min(s["end_line"], r_end) + 1):
+                                if not any(ms <= line <= me for ms, me in func_spans):
+                                    outside_lines = True
+                                    break
+                        if outside_lines:
+                            break
+                    if not outside_lines:
+                        continue
 
         final_results.append(s)
 

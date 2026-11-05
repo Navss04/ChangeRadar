@@ -220,3 +220,24 @@ def get_job_impact_report(job_id: str, db: Session = Depends(get_db)) -> Dict[st
             "validation_metrics": {"evidence_validity_score": 1.0, "unsupported_claim_rate": 0.0},
         }
 
+
+@router.get("/benchmark")
+def get_benchmark_results() -> List[Dict[str, Any]]:
+    """Execute the 3-Way Comparative Benchmark across all ground-truth scenarios and return live metrics."""
+    from app.evaluation.benchmark import BenchmarkRunner
+    runner = BenchmarkRunner()
+    results = runner.run_benchmark()
+    return [
+        {
+            "model_name": r.model_name,
+            "precision_at_3": r.precision_at_3,
+            "precision_at_5": r.precision_at_5,
+            "recall_at_3": r.recall_at_3,
+            "recall_at_5": r.recall_at_5,
+            "evidence_validity": r.evidence_validity,
+            "unsupported_claim_rate": r.unsupported_claim_rate,
+            "avg_latency_ms": round(r.avg_latency_ms, 2),
+        }
+        for r in results
+    ]
+
