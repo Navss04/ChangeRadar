@@ -366,6 +366,10 @@ class ChangeAnalysisService:
                 })
 
         # 4b. Test functions in test files modified by the git commit (heuristic)
+        mod_test_sym_names = {
+            m["name"] for m in modified_symbols
+            if "test" in m["file_path"].lower() or m["name"].startswith("test_")
+        }
         for py_file in file_changes.get("all_python_files", []):
             if "test" in py_file.lower():
                 test_syms = [
@@ -373,7 +377,12 @@ class ChangeAnalysisService:
                     if s.file_path.replace("\\", "/") == py_file
                     and (s.symbol_name.startswith("test_") or "test" in s.symbol_type)
                 ]
-                for ts in test_syms:
+                # Prioritize tests that were actually modified in the commit; fallback to top 3
+                relevant_test_syms = [ts for ts in test_syms if ts.symbol_name in mod_test_sym_names]
+                if not relevant_test_syms:
+                    relevant_test_syms = test_syms[:3]
+
+                for ts in relevant_test_syms:
                     if ts.symbol_name not in seen_test_names:
                         seen_test_names.add(ts.symbol_name)
                         recommended_tests.append({
