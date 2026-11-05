@@ -375,3 +375,112 @@ def test_14_benchmark_api_and_runner():
         assert item["evidence_validity"] == 1.0
         assert item["unsupported_claim_rate"] == 0.0
         assert item["avg_latency_ms"] >= 0.0
+        assert item["sample_size"] >= 3
+        assert len(item["evaluation_dataset"]) > 0
+
+
+# ---------------------------------------------------------------------------
+# Test 15: Renamed and deleted file symbol detection
+# ---------------------------------------------------------------------------
+def test_15_renamed_and_deleted_files():
+    # 1. Pure rename: same content, different file path
+    base_src = "def process():\n    return 42\n"
+    head_src = "def process():\n    return 42\n"
+    diffed_pure = diff_python_symbols(base_src, head_src, "new_service.py", line_ranges=[])
+    assert len(diffed_pure) == 0  # No modified symbols if content unchanged
+
+    # 2. Renamed and modified
+    head_mod_src = "def process():\n    return 100\n"
+    diffed_mod = diff_python_symbols(base_src, head_mod_src, "new_service.py", line_ranges=[(2, 2)])
+    assert len(diffed_mod) == 1
+    assert diffed_mod[0]["name"] == "process"
+    assert diffed_mod[0]["change_type"] == "modified"
+
+    # 3. Deleted file
+    diffed_del = diff_python_symbols(base_src, None, "old_service.py")
+    assert len(diffed_del) == 1
+    assert diffed_del[0]["name"] == "process"
+    assert diffed_del[0]["change_type"] == "deleted"
+
+
+# ---------------------------------------------------------------------------
+# Test 16: Suggested vs Executed test contracts
+# ---------------------------------------------------------------------------
+def test_16_suggested_vs_executed_tests_contract():
+    graph = DependencyGraph()
+    graph.add_symbol("calc", {"name": "calc", "file": "src/calc.py", "type": "function"})
+    graph.add_symbol("test_calc", {"name": "test_calc", "file": "tests/test_calc.py", "type": "function"})
+    graph.add_dependency("test_calc", "calc", "calls", confidence="confirmed")
+
+    engine = ImpactEngine(max_depth=3)
+    sym_lookup = {
+        "calc": type("Sym", (), {"symbol_name": "calc", "name": "calc", "file_path": "src/calc.py", "symbol_type": "function", "start_line": 1, "end_line": 5}),
+        "test_calc": type("Sym", (), {"symbol_name": "test_calc", "name": "test_calc", "file_path": "tests/test_calc.py", "symbol_type": "function", "start_line": 1, "end_line": 5}),
+    }
+    report = engine.analyze(graph, [{"id": "calc", "name": "calc"}], sym_lookup)
+    assert len(report.recommended_tests) == 1
+    t = report.recommended_tests[0]
+    # Verify candidate properties
+    assert t.is_test is True
+    assert t.confidence == "confirmed"
+
+
+# ---------------------------------------------------------------------------
+# Test 17: Dynamic System Metrics API endpoint
+# ---------------------------------------------------------------------------
+def test_17_system_metrics_endpoint_dynamic():
+    client = TestClient(app)
+    response = client.get("/api/v1/analysis/system-metrics")
+    assert response.status_code == 200
+    data = response.json()
+
+    # 1. Test Suite metric
+    assert "test_suite" in data
+    ts = data["test_suite"]
+    assert ts["total"] >= 102
+    assert ts["passed"] >= 102
+    assert ts["failed"] == 0
+    assert ts["skipped"] == 0
+    assert "Passed" in ts["display"]
+
+    # 2. Evidence Validity metric
+    assert "evidence_validity" in data
+    ev = data["evidence_validity"]
+    assert 0.0 <= ev["score"] <= 1.0
+    assert "%" in ev["display"]
+
+    # 3. Hallucination Rate metric
+    assert "hallucination_rate" in data
+    hr = data["hallucination_rate"]
+    assert 0.0 <= hr["unverified_baseline_rate"] <= 1.0
+    assert hr["gated_rate"] == 0.0
+    assert hr["unverified_baseline_percent"] > 0.0
+
+    # 4. Hybrid Latency metric
+    assert "hybrid_latency" in data
+    hl = data["hybrid_latency"]
+    assert hl["avg_ms"] > 0.0
+    assert hl["sample_count"] > 0
+    assert "time.perf_counter" in hl["timer"]
+
+
+# ---------------------------------------------------------------------------
+# Test 18: Repository with no relevant source code changes
+# ---------------------------------------------------------------------------
+def test_18_no_source_changes_repo():
+    file_changes = {
+        "modified": ["docs/index.md", "README.md"],
+        "added": [],
+        "deleted": [],
+        "non_python_files": ["docs/index.md", "README.md"],
+    }
+    risk = assess_change_risk(
+        modified_symbols=[],
+        affected_components=[],
+        configuration_changes=[],
+        file_changes=file_changes,
+    )
+    assert risk["overall_risk"] == "low"
+    assert risk["risk_score"] == 0.0
+    assert "Clean diff" in risk["risk_factors"][0]
+

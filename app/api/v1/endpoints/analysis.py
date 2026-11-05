@@ -237,7 +237,23 @@ def get_benchmark_results() -> List[Dict[str, Any]]:
             "evidence_validity": r.evidence_validity,
             "unsupported_claim_rate": r.unsupported_claim_rate,
             "avg_latency_ms": round(r.avg_latency_ms, 2),
+            "sample_size": r.sample_size,
+            "evaluation_dataset": r.evaluation_dataset,
+            "measurement_methodology": r.measurement_methodology,
         }
         for r in results
     ]
+
+
+@router.get("/system-metrics")
+def get_system_metrics() -> Dict[str, Any]:
+    """Return live dynamically evaluated metrics for the dashboard top cards.
+
+    1. Test Suite: Real pytest execution metrics (total, passed, failed, skipped).
+    2. Evidence Validity: AST-verified code reference percentage.
+    3. Hallucination Rate: Gated vs unverified evaluation benchmark rate.
+    4. Hybrid Latency: Monotonic timer average across multiple runs.
+    """
+    from app.services.metrics_service import get_system_performance_metrics
+    return get_system_performance_metrics()
 

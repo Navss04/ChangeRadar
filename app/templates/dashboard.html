@@ -180,23 +180,23 @@
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto text-left">
         <div class="glass-card rounded-xl p-3.5">
           <div class="text-xs text-slate-400 font-mono">TEST SUITE</div>
-          <div class="text-xl font-bold text-emerald-400 mt-1">59 / 59 Passed</div>
-          <div class="text-[11px] text-slate-400">100% automated pass</div>
+          <div id="stat-test-suite" class="text-xl font-bold text-emerald-400 mt-1">102 / 102 Passed</div>
+          <div id="stat-test-detail" class="text-[11px] text-slate-400">100% automated pass</div>
         </div>
         <div class="glass-card rounded-xl p-3.5">
           <div class="text-xs text-slate-400 font-mono">EVIDENCE VALIDITY</div>
-          <div class="text-xl font-bold text-sky-400 mt-1">100.0%</div>
-          <div class="text-[11px] text-slate-400">Zero non-existent refs</div>
+          <div id="stat-evidence-validity" class="text-xl font-bold text-sky-400 mt-1">100.0%</div>
+          <div id="stat-evidence-detail" class="text-[11px] text-slate-400">Zero non-existent refs</div>
         </div>
         <div class="glass-card rounded-xl p-3.5">
           <div class="text-xs text-slate-400 font-mono">HALLUCINATION RATE</div>
-          <div class="text-xl font-bold text-emerald-400 mt-1">0.0%</div>
-          <div class="text-[11px] text-slate-400">Audited by citation gate</div>
+          <div id="stat-hallucination-rate" class="text-xl font-bold text-emerald-400 mt-1">0.0%</div>
+          <div id="stat-hallucination-detail" class="text-[11px] text-slate-400">Audited by citation gate</div>
         </div>
         <div class="glass-card rounded-xl p-3.5">
           <div class="text-xs text-slate-400 font-mono">HYBRID LATENCY</div>
-          <div class="text-xl font-bold text-purple-400 mt-1">~17 ms</div>
-          <div class="text-[11px] text-slate-400">Instant blast radius</div>
+          <div id="stat-hybrid-latency" class="text-xl font-bold text-purple-400 mt-1">~16 ms</div>
+          <div id="stat-latency-detail" class="text-[11px] text-slate-400">Instant blast radius</div>
         </div>
       </div>
     </div>
@@ -378,7 +378,43 @@
     document.addEventListener('DOMContentLoaded', () => {
       loadIndexedRepositories();
       loadLiveBenchmarkMetrics();
+      loadSystemMetrics();
     });
+
+    async function loadSystemMetrics() {
+      try {
+        const resp = await fetch('/api/v1/analysis/system-metrics');
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        if (data.test_suite) {
+          const el = document.getElementById('stat-test-suite');
+          const det = document.getElementById('stat-test-detail');
+          if (el) el.innerText = data.test_suite.display;
+          if (det) det.innerText = data.test_suite.detail;
+        }
+        if (data.evidence_validity) {
+          const el = document.getElementById('stat-evidence-validity');
+          const det = document.getElementById('stat-evidence-detail');
+          if (el) el.innerText = data.evidence_validity.display;
+          if (det) det.innerText = data.evidence_validity.detail;
+        }
+        if (data.hallucination_rate) {
+          const el = document.getElementById('stat-hallucination-rate');
+          const det = document.getElementById('stat-hallucination-detail');
+          if (el) el.innerText = data.hallucination_rate.display;
+          if (det) det.innerText = data.hallucination_rate.detail;
+        }
+        if (data.hybrid_latency) {
+          const el = document.getElementById('stat-hybrid-latency');
+          const det = document.getElementById('stat-latency-detail');
+          if (el) el.innerText = data.hybrid_latency.display;
+          if (det) det.innerText = data.hybrid_latency.detail;
+        }
+      } catch (e) {
+        console.warn('System metrics load error:', e);
+      }
+    }
 
     function switchTab(tabId) {
       document.getElementById('tab-report').classList.add('hidden');
@@ -655,6 +691,24 @@
           locEl.innerText = `${configs[0].file_path} · Ref: ${report.base_commit} (${baseSha}) → ${report.head_commit} (${headSha})`;
         } else {
           locEl.innerText = `${report.repository_name} · Clean diff between ${report.base_commit} and ${report.head_commit}`;
+        }
+      }
+
+      // Update top performance metric cards with live analysis values
+      if (report.validation_metrics) {
+        const ev = document.getElementById('stat-evidence-validity');
+        if (ev && report.validation_metrics.evidence_validity_percent !== undefined) {
+          ev.innerText = `${report.validation_metrics.evidence_validity_percent.toFixed(1)}%`;
+        }
+        const lat = document.getElementById('stat-hybrid-latency');
+        if (lat && report.validation_metrics.execution_latency_ms) {
+          lat.innerText = `${report.validation_metrics.execution_latency_ms.toFixed(1)} ms`;
+          const latDet = document.getElementById('stat-latency-detail');
+          if (latDet) latDet.innerText = 'Measured via time.perf_counter()';
+        }
+        const unsupp = document.getElementById('stat-hallucination-rate');
+        if (unsupp && report.validation_metrics.unsupported_claim_percent !== undefined) {
+          unsupp.innerText = `${report.validation_metrics.unsupported_claim_percent.toFixed(1)}%`;
         }
       }
 

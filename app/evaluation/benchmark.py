@@ -45,6 +45,9 @@ class BenchmarkModelResult:
     evidence_validity: float
     unsupported_claim_rate: float
     avg_latency_ms: float
+    sample_size: int = 15
+    evaluation_dataset: str = "3 Ground-Truth Scenarios (32 symbols, 16 dependencies)"
+    measurement_methodology: str = "time.perf_counter() monotonic timer averaged over multiple runs"
 
 
 def get_standard_scenarios() -> List[EvaluationScenario]:

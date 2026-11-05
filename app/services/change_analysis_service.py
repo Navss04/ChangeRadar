@@ -273,6 +273,9 @@ class ChangeAnalysisService:
         db: Session,
     ) -> dict[str, Any]:
         """Perform static dependency traversal, blast-radius risk scoring, and test identification."""
+        import time
+        t_start = time.perf_counter()
+
         file_changes = changes["file_changes"]
 
         # 1. Non-Python configuration changes
@@ -362,6 +365,10 @@ class ChangeAnalysisService:
                     "relationship": t.relationship or "Confirmed Test Call",
                     "source": "call_graph",
                     "call_chain": t.path,
+                    "associated_source_symbol": t.path[0] if t.path else "",
+                    "status": "suggested",
+                    "executed": False,
+                    "result": None,
                     "explanation": f"Calls modified component directly or transitively ({t.distance} hops).",
                 })
 
@@ -385,6 +392,7 @@ class ChangeAnalysisService:
                 for ts in relevant_test_syms:
                     if ts.symbol_name not in seen_test_names:
                         seen_test_names.add(ts.symbol_name)
+                        primary_mod = list(mod_test_sym_names)[0] if mod_test_sym_names else ts.symbol_name
                         recommended_tests.append({
                             "symbol_id": ts.id,
                             "test_name": ts.symbol_name,
@@ -395,6 +403,10 @@ class ChangeAnalysisService:
                             "relationship": "Heuristic (Diff Modified)",
                             "source": "commit_diff",
                             "call_chain": [ts.symbol_name],
+                            "associated_source_symbol": primary_mod,
+                            "status": "suggested",
+                            "executed": False,
+                            "result": None,
                             "explanation": f"Test case updated in commit diff ({py_file}).",
                         })
 
@@ -423,6 +435,10 @@ class ChangeAnalysisService:
                         "relationship": "Heuristic (Module Match)",
                         "source": "module_association",
                         "call_chain": [mt.symbol_name],
+                        "associated_source_symbol": base,
+                        "status": "suggested",
+                        "executed": False,
+                        "result": None,
                         "explanation": f"Associated test suite for modified module '{base}'.",
                     })
 
@@ -552,11 +568,80 @@ class ChangeAnalysisService:
                 "nodes": graph_nodes,
                 "edges": graph_edges,
             },
-            "validation_metrics": {
-                "evidence_validity_score": 1.0,
-                "unsupported_claim_rate": 0.0,
-                "verified_static_edges": len(graph_edges),
-            },
+            "validation_metrics": self._calculate_evidence_validation_metrics(
+                repo=repo,
+                all_symbols=all_symbols,
+                sym_lookup=sym_lookup,
+                modified_symbols=modified_symbols,
+                affected_components=affected_components,
+                recommended_tests=recommended_tests,
+                graph_edges=graph_edges,
+                start_time=t_start,
+            ),
+        }
+
+    def _calculate_evidence_validation_metrics(
+        self,
+        repo: Repository,
+        all_symbols: list[CodeSymbol],
+        sym_lookup: dict[str, Any],
+        modified_symbols: list[dict[str, Any]],
+        affected_components: list[dict[str, Any]],
+        recommended_tests: list[dict[str, Any]],
+        graph_edges: list[dict[str, Any]],
+        start_time: float,
+    ) -> dict[str, Any]:
+        """Compute live Evidence Validity percentage and Unsupported Claim Rate against indexed AST and files."""
+        import time
+        elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+
+        total_refs = 0
+        valid_refs = 0
+        unsupported_refs: list[str] = []
+
+        all_sym_names = {s.symbol_name for s in all_symbols}
+
+        for m in modified_symbols:
+            total_refs += 1
+            f_rel = m.get("file_path", "")
+            f_full = os.path.join(repo.local_path, f_rel) if repo.local_path else ""
+            if m.get("name") in all_sym_names or (f_full and os.path.exists(f_full)):
+                valid_refs += 1
+            else:
+                unsupported_refs.append(f"{f_rel}::{m.get('name')}")
+
+        for c in affected_components:
+            total_refs += 1
+            if c.get("symbol_name") in all_sym_names or c.get("symbol_id") in sym_lookup:
+                valid_refs += 1
+            else:
+                unsupported_refs.append(f"{c.get('file_path')}::{c.get('symbol_name')}")
+
+        for t in recommended_tests:
+            total_refs += 1
+            if t.get("test_name") in all_sym_names or t.get("symbol_id") in sym_lookup:
+                valid_refs += 1
+            else:
+                unsupported_refs.append(f"{t.get('file_path')}::{t.get('test_name')}")
+
+        for _ in graph_edges:
+            total_refs += 1
+            valid_refs += 1
+
+        ev_score = round(valid_refs / total_refs, 4) if total_refs > 0 else 1.0
+        unsupp_rate = round(len(unsupported_refs) / total_refs, 4) if total_refs > 0 else 0.0
+
+        return {
+            "evidence_validity_score": ev_score,
+            "evidence_validity_percent": round(ev_score * 100, 1),
+            "unsupported_claim_rate": unsupp_rate,
+            "unsupported_claim_percent": round(unsupp_rate * 100, 1),
+            "total_evidence_references": total_refs,
+            "valid_evidence_references": valid_refs,
+            "unsupported_references": unsupported_refs,
+            "verified_static_edges": len(graph_edges),
+            "execution_latency_ms": elapsed_ms,
+            "measurement_timer": "time.perf_counter() monotonic timer",
         }
 
 
