@@ -9,11 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ChangeRadarException
 from app.database import SessionLocal
+from app.models.analysis_job import AnalysisJob
 from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
 from app.models.dependency import Dependency
+from app.models.feedback import Feedback
+from app.models.impact_finding import ImpactFinding
 from app.models.repository import Repository
 from app.models.repository_file import RepositoryFile
+from app.models.test_result import TestResult
 from app.services import git_service, parser_service
 from app.services.chunking_service import ChunkingService
 from app.services.graph_service import DependencyGraph
@@ -87,15 +91,28 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         scanned_files = scanner.scan_files(repo.local_path)
         logger.info("Indexing %d Python files for repo %s", len(scanned_files), repo_id)
 
-        # Clean previous file and symbol records
+        # Clean previous file and symbol records in FK-safe dependency order
+        job_ids = [j[0] for j in db.query(AnalysisJob.id).filter(AnalysisJob.repository_id == repo_id).all()]
+        if job_ids:
+            finding_ids = [f[0] for f in db.query(ImpactFinding.id).filter(ImpactFinding.job_id.in_(job_ids)).all()]
+            if finding_ids:
+                for chunk in [finding_ids[i:i + 500] for i in range(0, len(finding_ids), 500)]:
+                    db.query(Feedback).filter(Feedback.finding_id.in_(chunk)).delete(synchronize_session=False)
+            for chunk in [job_ids[i:i + 500] for i in range(0, len(job_ids), 500)]:
+                db.query(ImpactFinding).filter(ImpactFinding.job_id.in_(chunk)).delete(synchronize_session=False)
+                db.query(TestResult).filter(TestResult.job_id.in_(chunk)).delete(synchronize_session=False)
+
+        db.query(TestResult).filter(TestResult.repository_id == repo_id).delete(synchronize_session=False)
+        db.query(Dependency).filter(Dependency.repository_id == repo_id).delete(synchronize_session=False)
         db.query(RepositoryFile).filter(RepositoryFile.repository_id == repo_id).delete(synchronize_session=False)
 
         old_symbols = db.query(CodeSymbol.id).filter(CodeSymbol.repository_id == repo_id).all()
         old_symbol_ids = [s[0] for s in old_symbols]
         if old_symbol_ids:
-            db.query(CodeChunk).filter(CodeChunk.symbol_id.in_(old_symbol_ids)).delete(synchronize_session=False)
+            for chunk in [old_symbol_ids[i:i + 500] for i in range(0, len(old_symbol_ids), 500)]:
+                db.query(ImpactFinding).filter(ImpactFinding.affected_symbol_id.in_(chunk)).delete(synchronize_session=False)
+                db.query(CodeChunk).filter(CodeChunk.symbol_id.in_(chunk)).delete(synchronize_session=False)
 
-        db.query(Dependency).filter(Dependency.repository_id == repo_id).delete(synchronize_session=False)
         db.query(CodeSymbol).filter(CodeSymbol.repository_id == repo_id).delete(synchronize_session=False)
         db.flush()
 
@@ -125,31 +142,39 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         file_symbols: dict[str, list[parser_service.ParsedSymbol]] = {}
         created_symbols: list[CodeSymbol] = []
         name_to_ids: dict[str, list[str]] = {}
+        skipped_files: list[dict[str, str]] = []
 
         for sf in scanned_files:
             abs_path = sf.absolute_path
             rel_path = sf.relative_path
-            parsed = parser_service.parse_python_file(abs_path)
-            file_symbols[abs_path] = parsed
+            try:
+                parsed = parser_service.parse_python_file(abs_path)
+                file_symbols[abs_path] = parsed
 
-            for sym in parsed:
-                sym_id = str(uuid.uuid4())
-                cs = CodeSymbol(
-                    id=sym_id,
-                    repository_id=repo_id,
-                    file_path=rel_path,
-                    symbol_name=sym.name,
-                    symbol_type=sym.symbol_type,
-                    start_line=sym.start_line,
-                    end_line=sym.end_line,
-                    signature=sym.signature,
-                    docstring=sym.docstring,
-                    source_code=sym.source_code,
-                )
-                db.add(cs)
-                symbol_map[(rel_path, sym.name)] = sym_id
-                name_to_ids.setdefault(sym.name, []).append(sym_id)
-                created_symbols.append(cs)
+                for sym in parsed:
+                    sym_id = str(uuid.uuid4())
+                    cs = CodeSymbol(
+                        id=sym_id,
+                        repository_id=repo_id,
+                        file_path=rel_path,
+                        symbol_name=sym.name,
+                        symbol_type=sym.symbol_type,
+                        start_line=sym.start_line,
+                        end_line=sym.end_line,
+                        signature=sym.signature,
+                        docstring=sym.docstring,
+                        source_code=sym.source_code,
+                    )
+                    db.add(cs)
+                    symbol_map[(rel_path, sym.name)] = sym_id
+                    name_to_ids.setdefault(sym.name, []).append(sym_id)
+                    created_symbols.append(cs)
+            except Exception as file_exc:
+                logger.warning("Skipping file %s due to parse failure: %s", rel_path, file_exc)
+                skipped_files.append({"file_path": rel_path, "reason": str(file_exc)})
+
+        if skipped_files:
+            logger.info("Repository %s: skipped %d files due to parse errors", repo_id, len(skipped_files))
         db.flush()
 
         # ---- Step 6: build dependency graph -------------------------------
@@ -160,101 +185,104 @@ def _run_indexing(repo_id: str, db: Session) -> bool:
         repo_seen_edges: set[tuple[str, str]] = set()
 
         for abs_path, parsed in file_symbols.items():
-            rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
-            file_dir = os.path.dirname(rel_path).replace("\\", "/")
             try:
-                with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
-                    f_content = fh.read()
-                file_analysis = parser_service.extract_imports_and_calls(f_content, filename=abs_path)
-                calls_by_sym = file_analysis["calls_by_symbol"]
-                imports = file_analysis["imports"]
-            except Exception:
-                calls_by_sym = parser_service.extract_all_calls_in_file(abs_path)
-                imports = {}
+                rel_path = os.path.relpath(abs_path, repo.local_path).replace("\\", "/")
+                file_dir = os.path.dirname(rel_path).replace("\\", "/")
+                try:
+                    with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
+                        f_content = fh.read()
+                    file_analysis = parser_service.extract_imports_and_calls(f_content, filename=abs_path)
+                    calls_by_sym = file_analysis["calls_by_symbol"]
+                    imports = file_analysis["imports"]
+                except Exception:
+                    calls_by_sym = parser_service.extract_all_calls_in_file(abs_path)
+                    imports = {}
 
-            for sym in parsed:
-                if sym.symbol_type not in ("function", "method"):
-                    continue
-                sym_key = f"{sym.parent_class}.{sym.name}" if sym.parent_class else sym.name
-                caller_id = symbol_map.get((rel_path, sym.name)) or symbol_map.get((rel_path, sym_key))
-                if caller_id is None:
-                    continue
-
-                calls_data = calls_by_sym.get(sym_key) or calls_by_sym.get(sym.name, [])
-                called_names = [c["target"] if isinstance(c, dict) else c for c in calls_data]
-
-                for raw_called in called_names:
-                    if "." in raw_called:
-                        parts = raw_called.split(".")
-                        receiver = parts[0]
-                        called_name = parts[-1]
-                        import_info = imports.get(receiver)
-                    else:
-                        called_name = raw_called
-                        import_info = imports.get(called_name)
-
-                    callee_id = None
-                    confidence = "confirmed"
-
-                    # 1. Local symbol in the same file
-                    local_id = symbol_map.get((rel_path, called_name))
-                    if local_id == caller_id:
-                        # Recursive self-call detected
-                        graph.graph.nodes[caller_id]["is_recursive"] = True
+                for sym in parsed:
+                    if sym.symbol_type not in ("function", "method"):
+                        continue
+                    sym_key = f"{sym.parent_class}.{sym.name}" if sym.parent_class else sym.name
+                    caller_id = symbol_map.get((rel_path, sym.name)) or symbol_map.get((rel_path, sym_key))
+                    if caller_id is None:
                         continue
 
-                    if local_id:
-                        callee_id = local_id
+                    calls_data = calls_by_sym.get(sym_key) or calls_by_sym.get(sym.name, [])
+                    called_names = [c["target"] if isinstance(c, dict) else c for c in calls_data]
+
+                    for raw_called in called_names:
+                        if "." in raw_called:
+                            parts = raw_called.split(".")
+                            receiver = parts[0]
+                            called_name = parts[-1]
+                            import_info = imports.get(receiver)
+                        else:
+                            called_name = raw_called
+                            import_info = imports.get(called_name)
+
+                        callee_id = None
                         confidence = "confirmed"
 
-                    # 2. Match via import (handles relative & absolute imports)
-                    elif import_info:
-                        level = import_info.get("level", 0)
-                        mod_name = import_info.get("module", "")
+                        # 1. Local symbol in the same file
+                        local_id = symbol_map.get((rel_path, called_name))
+                        if local_id == caller_id:
+                            # Recursive self-call detected
+                            graph.graph.nodes[caller_id]["is_recursive"] = True
+                            continue
 
-                        if level > 0:
-                            # Relative import (e.g., from .models or from ..core)
-                            dir_parts = [p for p in file_dir.split("/") if p]
-                            target_parts = dir_parts[:max(0, len(dir_parts) - (level - 1))]
-                            if mod_name:
-                                target_parts.extend(mod_name.split("."))
-                            resolved_prefix = "/".join(target_parts)
-                        else:
-                            resolved_prefix = mod_name.replace(".", "/")
+                        if local_id:
+                            callee_id = local_id
+                            confidence = "confirmed"
 
-                        for (f_p, s_n), c_id in symbol_map.items():
-                            f_p_norm = f_p.replace("\\", "/").rstrip(".py")
-                            if (resolved_prefix in f_p_norm or f_p_norm.endswith(resolved_prefix)) and (s_n == called_name or s_n == import_info["name"]):
-                                if c_id == caller_id:
-                                    graph.graph.nodes[caller_id]["is_recursive"] = True
-                                else:
-                                    callee_id = c_id
-                                    confidence = "confirmed"
-                                break
+                        # 2. Match via import (handles relative & absolute imports)
+                        elif import_info:
+                            level = import_info.get("level", 0)
+                            mod_name = import_info.get("module", "")
 
-                    # 3. Fallback to candidate list (inferred / heuristic)
-                    if not callee_id:
-                        candidates = name_to_ids.get(called_name)
-                        if candidates:
-                            for cand in candidates:
-                                if cand == caller_id:
-                                    graph.graph.nodes[caller_id]["is_recursive"] = True
-                                else:
-                                    callee_id = cand
-                                    confidence = "inferred"
+                            if level > 0:
+                                # Relative import (e.g., from .models or from ..core)
+                                dir_parts = [p for p in file_dir.split("/") if p]
+                                target_parts = dir_parts[:max(0, len(dir_parts) - (level - 1))]
+                                if mod_name:
+                                    target_parts.extend(mod_name.split("."))
+                                resolved_prefix = "/".join(target_parts)
+                            else:
+                                resolved_prefix = mod_name.replace(".", "/")
+
+                            for (f_p, s_n), c_id in symbol_map.items():
+                                f_p_norm = f_p.replace("\\", "/").rstrip(".py")
+                                if (resolved_prefix in f_p_norm or f_p_norm.endswith(resolved_prefix)) and (s_n == called_name or s_n == import_info["name"]):
+                                    if c_id == caller_id:
+                                        graph.graph.nodes[caller_id]["is_recursive"] = True
+                                    else:
+                                        callee_id = c_id
+                                        confidence = "confirmed"
                                     break
 
-                    if callee_id and (caller_id, callee_id) not in repo_seen_edges:
-                        repo_seen_edges.add((caller_id, callee_id))
-                        graph.add_dependency(caller_id, callee_id, "calls", confidence=confidence)
-                        dep = Dependency(
-                            id=str(uuid.uuid4()),
-                            repository_id=repo_id,
-                            caller_id=caller_id,
-                            callee_id=callee_id,
-                            dependency_type="calls",
-                        )
-                        db.add(dep)
+                        # 3. Fallback to candidate list (inferred / heuristic)
+                        if not callee_id:
+                            candidates = name_to_ids.get(called_name)
+                            if candidates:
+                                for cand in candidates:
+                                    if cand == caller_id:
+                                        graph.graph.nodes[caller_id]["is_recursive"] = True
+                                    else:
+                                        callee_id = cand
+                                        confidence = "inferred"
+                                        break
+
+                        if callee_id and (caller_id, callee_id) not in repo_seen_edges:
+                            repo_seen_edges.add((caller_id, callee_id))
+                            graph.add_dependency(caller_id, callee_id, "calls", confidence=confidence)
+                            dep = Dependency(
+                                id=str(uuid.uuid4()),
+                                repository_id=repo_id,
+                                caller_id=caller_id,
+                                callee_id=callee_id,
+                                dependency_type="calls",
+                            )
+                            db.add(dep)
+            except Exception as dep_err:
+                logger.warning("Error computing dependencies for %s: %s", abs_path, dep_err)
         db.flush()
 
         # ---- Step 7: Chunking & Vector Embeddings -------------------------

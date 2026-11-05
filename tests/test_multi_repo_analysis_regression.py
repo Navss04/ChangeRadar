@@ -30,13 +30,65 @@ def db_session():
 
 
 def test_repo_existence_and_indexed_status(db_session):
-    """Ensure requests, httpx, and flask repositories are present and indexed in DB."""
+    """Ensure requests, httpx, flask, and click repositories are present and indexed in DB."""
     repos = db_session.query(Repository).filter(Repository.status == "indexed").all()
     repo_names = {r.name: r for r in repos}
 
     assert "requests" in repo_names, "psf/requests not found in indexed repositories"
     assert "httpx" in repo_names, "encode/httpx not found in indexed repositories"
     assert "flask" in repo_names, "pallets/flask not found in indexed repositories"
+    assert "click" in repo_names, "pallets/click not found in indexed repositories"
+
+
+def test_click_impact_analysis(db_session):
+    """pallets/click: Python code changes, AST symbol detection, affected components, tests recommended."""
+    repo = db_session.query(Repository).filter(Repository.name == "click", Repository.status == "indexed").first()
+    assert repo is not None
+
+    body = AnalysisJobCreate(
+        repo_id=repo.id,
+        base_commit="HEAD~1",
+        head_commit="HEAD",
+    )
+    report = run_direct_analysis(body=body, db=db_session)
+
+    assert report["repository_name"] == "click"
+    assert report["base_commit"] == "HEAD~1"
+    assert report["head_commit"] == "HEAD"
+    assert report["status"] == "completed"
+    assert report["overall_risk"] in ("low", "medium", "high")
+    assert len(report["modified_symbols"]) >= 1
+    assert len(report["recommended_tests"]) >= 1
+    assert report["validation_metrics"]["evidence_validity_percent"] == 100.0
+
+
+def test_reindex_after_analysis_without_fk_violation(db_session):
+    """Ensure re-indexing a repository that has existing analysis jobs and findings does not trigger FK errors."""
+    from app.services import indexer_service
+    repo = db_session.query(Repository).filter(Repository.name == "click", Repository.status == "indexed").first()
+    assert repo is not None
+
+    # Reset files_count to force re-indexing
+    repo.files_count = 0
+    db_session.commit()
+
+    success = indexer_service.index_repository(repo.id, db=db_session)
+    assert success is True
+    db_session.refresh(repo)
+    assert repo.status == "indexed"
+    assert repo.files_count > 0
+
+
+def test_url_sanitization_and_branch_autodetection():
+    """Ensure URLs with tracking params are sanitized and nonexistent branches fall back to default branch."""
+    from app.services.github_service import validate_repo_url, inspect_remote_repository
+    clean = validate_repo_url("https://github.com/encode/httpx?utm_source=chatgpt.com#readme")
+    assert clean == "https://github.com/encode/httpx"
+
+    # Auto-detect default branch for a local fixture or existing repo
+    branch, sha = inspect_remote_repository("storage/repos/12074301-f30a-4590-b7e3-03a799bc1ea4", requested_branch="nonexistent_branch", fallback_to_default=True)
+    assert branch in ("main", "master")
+    assert len(sha) == 40
 
 
 def test_requests_impact_analysis(db_session):

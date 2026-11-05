@@ -62,8 +62,9 @@ def validate_repo_url(url: str) -> str:
     if not parsed.netloc or not parsed.path or parsed.path == "/":
         raise InvalidRepositoryURLError(f"Invalid repository URL format: '{url}'.")
 
-    # Canonicalize
-    return cleaned.rstrip("/")
+    # Canonicalize and strip query strings (e.g. ?utm_source=...) and fragments (#...)
+    clean_path = parsed.path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{clean_path}"
 
 
 def parse_repo_info(url: str) -> dict:
@@ -90,7 +91,11 @@ def parse_repo_info(url: str) -> dict:
     }
 
 
-def inspect_remote_repository(repo_url: str, requested_branch: str | None = None) -> tuple[str, str]:
+def inspect_remote_repository(
+    repo_url: str,
+    requested_branch: str | None = None,
+    fallback_to_default: bool = False,
+) -> tuple[str, str]:
     """Inspect a remote or local git repository to discover branch and commit SHA.
 
     Returns:
@@ -99,7 +104,7 @@ def inspect_remote_repository(repo_url: str, requested_branch: str | None = None
     Raises:
         InvalidRepositoryURLError: If the URL format is invalid.
         RemoteRepositoryNotFoundError: If the repository cannot be found or accessed.
-        BranchNotFoundError: If requested_branch does not exist on the remote repository.
+        BranchNotFoundError: If requested_branch does not exist on the remote repository and fallback_to_default is False.
         CloneError: On unexpected git remote errors.
     """
     import os
@@ -112,8 +117,14 @@ def inspect_remote_repository(repo_url: str, requested_branch: str | None = None
             if requested_branch:
                 if requested_branch in heads:
                     return (requested_branch, heads[requested_branch])
-                raise BranchNotFoundError(requested_branch, repo_url)
-            active_branch = repo.active_branch.name if not repo.head.is_detached else "main"
+                if not fallback_to_default:
+                    raise BranchNotFoundError(requested_branch, repo_url)
+                logger.warning(
+                    "Requested branch '%s' not in local branches %s. Auto-detecting active/default branch.",
+                    requested_branch,
+                    list(heads.keys()),
+                )
+            active_branch = repo.active_branch.name if not repo.head.is_detached else ("main" if "main" in heads else ("master" if "master" in heads else "main"))
             return (active_branch, repo.head.commit.hexsha)
         except BranchNotFoundError:
             raise
@@ -146,7 +157,13 @@ def inspect_remote_repository(repo_url: str, requested_branch: str | None = None
     if requested_branch:
         if requested_branch in heads:
             return (requested_branch, heads[requested_branch])
-        raise BranchNotFoundError(requested_branch, repo_url)
+        if not fallback_to_default:
+            raise BranchNotFoundError(requested_branch, repo_url)
+        logger.warning(
+            "Requested branch '%s' not found on %s. Auto-detecting repository default branch.",
+            requested_branch,
+            repo_url,
+        )
 
     if head_sha:
         for b_name, b_sha in heads.items():

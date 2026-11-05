@@ -69,16 +69,18 @@ class RepositoryService:
                 }
 
             if (dest_dir / ".git").is_dir():
-                logger.info("Repository exists at %s; fetching updates for branch %s", dest_dir, branch)
+                logger.info("Repository exists at %s; checking updates for branch %s", dest_dir, branch)
                 repo = git.Repo(str(dest_dir))
-                origin = repo.remotes.origin
-                origin.fetch()
                 try:
-                    repo.git.checkout(branch)
-                    origin.pull()
-                except Exception:
-                    # If branch checkout fails, stay on current HEAD
-                    pass
+                    origin = repo.remotes.origin
+                    origin.fetch()
+                    try:
+                        repo.git.checkout(branch)
+                        origin.pull()
+                    except Exception as co_err:
+                        logger.warning("Could not checkout/pull branch %s (%s). Remaining on current HEAD.", branch, co_err)
+                except Exception as fetch_err:
+                    logger.warning("Could not fetch remote updates for %s (%s). Proceeding with local repository workspace.", repo_url, fetch_err)
             else:
                 if dest_dir.exists():
                     shutil.rmtree(dest_dir, ignore_errors=True)
@@ -91,23 +93,65 @@ class RepositoryService:
                         branch=branch,
                         depth=50,  # Shallow clone with history for diff analysis
                     )
-                except git.exc.GitCommandError:
+                except git.exc.GitCommandError as exc1:
+                    logger.warning("Shallow clone for %s (branch %s) failed: %s. Retrying clean clone without branch flag...", repo_url, branch, exc1)
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                    dest_dir.mkdir(parents=True, exist_ok=True)
                     try:
                         repo = git.Repo.clone_from(
                             url=repo_url,
                             to_path=str(dest_dir),
                             branch=branch,
                         )
-                    except git.exc.GitCommandError:
-                        # Fallback to cloning default branch without explicit branch flag
-                        repo = git.Repo.clone_from(
-                            url=repo_url,
-                            to_path=str(dest_dir),
-                        )
+                    except git.exc.GitCommandError as exc2:
+                        logger.warning("Branch '%s' clone failed: %s. Falling back to default branch clone...", branch, exc2)
+                        shutil.rmtree(dest_dir, ignore_errors=True)
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        try:
+                            repo = git.Repo.clone_from(
+                                url=repo_url,
+                                to_path=str(dest_dir),
+                            )
+                        except git.exc.GitCommandError as exc3:
+                            # If remote clone fails (e.g. network timeout, rate limit, or sandbox offline mode),
+                            # check if an existing workspace in storage_root has already cloned this repo URL.
+                            clean_target_url = repo_url.rstrip("/")
+                            if clean_target_url.endswith(".git"):
+                                clean_target_url = clean_target_url[:-4]
+                            found_local_source = None
+
+                            for item in self.storage_root.iterdir():
+                                if item.is_dir() and item != dest_dir and (item / ".git").is_dir():
+                                    try:
+                                        existing_repo = git.Repo(str(item))
+                                        existing_origin = existing_repo.remotes.origin.url.rstrip("/")
+                                        if existing_origin.endswith(".git"):
+                                            existing_origin = existing_origin[:-4]
+                                        if existing_origin.lower() == clean_target_url.lower():
+                                            found_local_source = item
+                                            break
+                                    except Exception:
+                                        continue
+
+                            if found_local_source:
+                                logger.info(
+                                    "Cloning failed (%s). Found local repository cache for %s at %s. Copying workspace...",
+                                    exc3,
+                                    repo_url,
+                                    found_local_source,
+                                )
+                                shutil.rmtree(dest_dir, ignore_errors=True)
+                                shutil.copytree(found_local_source, dest_dir, dirs_exist_ok=True)
+                                repo = git.Repo(str(dest_dir))
+                            else:
+                                raise
 
             # Retrieve commit SHA
             commit_sha = repo.head.commit.hexsha
-            active_branch = repo.active_branch.name if not repo.head.is_detached else branch
+            try:
+                active_branch = repo.active_branch.name if not repo.head.is_detached else branch
+            except (TypeError, Exception):
+                active_branch = branch
 
             # Calculate disk size
             total_size = sum(f.stat().st_size for f in dest_dir.rglob("*") if f.is_file())
