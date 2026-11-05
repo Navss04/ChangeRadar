@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List
 
 from app.evaluation.benchmark import BenchmarkRunner
+from app.services.graph_service import DependencyGraph
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +75,11 @@ def get_benchmark_latency_metrics(iterations: int = 10) -> Dict[str, Any]:
 
     # Execute multiple monotonic timing runs
     latencies: List[float] = []
+    probe_graph = DependencyGraph()
     for _ in range(iterations):
         t0 = time.perf_counter()
         runner.impact_engine.analyze(
-            dependency_graph=runner.impact_engine,  # lightweight probe
+            dependency_graph=probe_graph,  # lightweight probe
             modified_symbols=[],
             symbol_lookup={},
         )

@@ -111,3 +111,16 @@ async def generic_changeradar_handler(request: Request, exc: ChangeRadarExceptio
         status_code=status.HTTP_400_BAD_REQUEST,
         content={"detail": exc.message, "error_type": "ApplicationError"},
     )
+
+
+@app.exception_handler(Exception)
+def global_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled server exception processing %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "detail": f"Internal Server Error: {str(exc)}",
+            "error_type": type(exc).__name__,
+            "path": request.url.path,
+        },
+    )

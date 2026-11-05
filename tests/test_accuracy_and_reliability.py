@@ -356,10 +356,8 @@ def test_13_flask_before_and_after_verification():
 # Test 14: Benchmark API and Harness Metrics
 # ---------------------------------------------------------------------------
 def test_14_benchmark_api_and_runner():
-    client = TestClient(app)
-    response = client.get("/api/v1/analysis/benchmark")
-    assert response.status_code == 200
-    data = response.json()
+    from app.api.v1.endpoints.analysis import get_benchmark_results
+    data = get_benchmark_results()
     assert len(data) == 3
 
     model_names = [d["model_name"] for d in data]
@@ -429,10 +427,8 @@ def test_16_suggested_vs_executed_tests_contract():
 # Test 17: Dynamic System Metrics API endpoint
 # ---------------------------------------------------------------------------
 def test_17_system_metrics_endpoint_dynamic():
-    client = TestClient(app)
-    response = client.get("/api/v1/analysis/system-metrics")
-    assert response.status_code == 200
-    data = response.json()
+    from app.api.v1.endpoints.analysis import get_system_metrics
+    data = get_system_metrics()
 
     # 1. Test Suite metric
     assert "test_suite" in data

@@ -7,6 +7,7 @@ and generates structured impact reports. Zero RAG / LLM hallucinations.
 """
 
 import logging
+import os
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
@@ -160,100 +161,109 @@ class ChangeAnalysisService:
             modified_or_renamed.append(ren)
 
         for item in modified_or_renamed:
-            fpath = item["new_path"]
-            old_p = item.get("old_path", fpath)
-            if not fpath.endswith(".py"):
-                continue
+            try:
+                fpath = item["new_path"]
+                old_p = item.get("old_path", fpath)
+                if not fpath.endswith(".py"):
+                    continue
 
-            diff_info = detailed_diff.get(fpath) or detailed_diff.get(fpath.replace("\\", "/"))
-            new_ranges = diff_info.get("new_line_ranges", []) if diff_info else []
-            old_ranges = diff_info.get("old_line_ranges", []) if diff_info else []
+                diff_info = detailed_diff.get(fpath) or detailed_diff.get(fpath.replace("\\", "/"))
+                new_ranges = diff_info.get("new_line_ranges", []) if diff_info else []
+                old_ranges = diff_info.get("old_line_ranges", []) if diff_info else []
 
-            base_content = git_service.get_file_content_at_commit(local_path, base_commit, old_p)
-            head_content = git_service.get_file_content_at_commit(local_path, head_commit, fpath)
+                base_content = git_service.get_file_content_at_commit(local_path, base_commit, old_p)
+                head_content = git_service.get_file_content_at_commit(local_path, head_commit, fpath)
 
-            file_db_syms = symbols_by_file.get(fpath) or symbols_by_file.get(fpath.replace("\\", "/")) or {}
+                file_db_syms = symbols_by_file.get(fpath) or symbols_by_file.get(fpath.replace("\\", "/")) or {}
 
-            if base_content or head_content:
-                diffed = parser_service.diff_python_symbols(
-                    base_source=base_content,
-                    head_source=head_content,
-                    file_path=fpath,
-                    line_ranges=new_ranges,
-                    old_line_ranges=old_ranges,
-                )
-            else:
-                # Fallback to DB symbols matching line ranges (e.g. simulated unit tests)
-                combined_ranges = new_ranges + [r for r in old_ranges if r not in new_ranges]
-                matched = diff_service.match_symbols_to_line_ranges(list(file_db_syms.values()), combined_ranges)
-                diffed = []
-                for m in matched:
-                    diffed.append({
-                        "id": m.id,
-                        "name": m.symbol_name,
-                        "qualified_name": m.symbol_name,
-                        "file_path": m.file_path.replace("\\", "/"),
-                        "symbol_type": m.symbol_type,
-                        "change_type": "modified",
-                        "start_line": m.start_line,
-                        "end_line": m.end_line,
-                        "signature": m.signature or "",
-                        "signature_changed": False,
-                        "is_public": not m.symbol_name.startswith("_"),
-                    })
+                if base_content or head_content:
+                    diffed = parser_service.diff_python_symbols(
+                        base_source=base_content,
+                        head_source=head_content,
+                        file_path=fpath,
+                        line_ranges=new_ranges,
+                        old_line_ranges=old_ranges,
+                    )
+                else:
+                    # Fallback to DB symbols matching line ranges (e.g. simulated unit tests)
+                    combined_ranges = new_ranges + [r for r in old_ranges if r not in new_ranges]
+                    matched = diff_service.match_symbols_to_line_ranges(list(file_db_syms.values()), combined_ranges)
+                    diffed = []
+                    for m in matched:
+                        diffed.append({
+                            "id": m.id,
+                            "name": m.symbol_name,
+                            "qualified_name": m.symbol_name,
+                            "file_path": m.file_path.replace("\\", "/"),
+                            "symbol_type": m.symbol_type,
+                            "change_type": "modified",
+                            "start_line": m.start_line,
+                            "end_line": m.end_line,
+                            "signature": m.signature or "",
+                            "signature_changed": False,
+                            "is_public": not m.symbol_name.startswith("_"),
+                        })
 
-            for sym in diffed:
-                # Match to existing DB symbol if present
-                matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
-                if matched_db:
-                    sym["id"] = matched_db.id
-                    sym["db_id"] = matched_db.id
+                for sym in diffed:
+                    # Match to existing DB symbol if present
+                    matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
+                    if matched_db:
+                        sym["id"] = matched_db.id
+                        sym["db_id"] = matched_db.id
 
-                key = sym["id"]
-                if key not in seen_sym_ids:
-                    seen_sym_ids.add(key)
-                    modified_symbols.append(sym)
+                    key = sym["id"]
+                    if key not in seen_sym_ids:
+                        seen_sym_ids.add(key)
+                        modified_symbols.append(sym)
+            except Exception as exc:
+                logger.warning("Error detecting symbol changes in modified file %s: %s", item.get("new_path"), exc)
 
         # 2. Added files
         for added_file in file_changes.get("added", []):
-            if not added_file.endswith(".py"):
-                continue
-            head_content = git_service.get_file_content_at_commit(local_path, head_commit, added_file)
-            if not head_content:
-                continue
-            diffed = parser_service.diff_python_symbols(
-                base_source=None,
-                head_source=head_content,
-                file_path=added_file,
-                line_ranges=None,
-            )
-            for sym in diffed:
-                key = sym["id"]
-                if key not in seen_sym_ids:
-                    seen_sym_ids.add(key)
-                    modified_symbols.append(sym)
+            try:
+                if not added_file.endswith(".py"):
+                    continue
+                head_content = git_service.get_file_content_at_commit(local_path, head_commit, added_file)
+                if not head_content:
+                    continue
+                diffed = parser_service.diff_python_symbols(
+                    base_source=None,
+                    head_source=head_content,
+                    file_path=added_file,
+                    line_ranges=None,
+                )
+                for sym in diffed:
+                    key = sym["id"]
+                    if key not in seen_sym_ids:
+                        seen_sym_ids.add(key)
+                        modified_symbols.append(sym)
+            except Exception as exc:
+                logger.warning("Error detecting symbols in added file %s: %s", added_file, exc)
 
         # 3. Deleted files
         for del_file in file_changes.get("deleted", []):
-            if not del_file.endswith(".py"):
-                continue
-            base_content = git_service.get_file_content_at_commit(local_path, base_commit, del_file)
-            diffed = parser_service.diff_python_symbols(
-                base_source=base_content,
-                head_source=None,
-                file_path=del_file,
-                line_ranges=None,
-            )
-            file_db_syms = symbols_by_file.get(del_file) or symbols_by_file.get(del_file.replace("\\", "/")) or {}
-            for sym in diffed:
-                matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
-                if matched_db:
-                    sym["id"] = matched_db.id
-                    sym["db_id"] = matched_db.id
-                key = sym["id"]
-                if key not in seen_sym_ids:
-                    seen_sym_ids.add(key)
-                    modified_symbols.append(sym)
+            try:
+                if not del_file.endswith(".py"):
+                    continue
+                base_content = git_service.get_file_content_at_commit(local_path, base_commit, del_file)
+                diffed = parser_service.diff_python_symbols(
+                    base_source=base_content,
+                    head_source=None,
+                    file_path=del_file,
+                    line_ranges=None,
+                )
+                file_db_syms = symbols_by_file.get(del_file) or symbols_by_file.get(del_file.replace("\\", "/")) or {}
+                for sym in diffed:
+                    matched_db = file_db_syms.get(sym["name"]) or file_db_syms.get(sym.get("qualified_name"))
+                    if matched_db:
+                        sym["id"] = matched_db.id
+                        sym["db_id"] = matched_db.id
+                    key = sym["id"]
+                    if key not in seen_sym_ids:
+                        seen_sym_ids.add(key)
+                        modified_symbols.append(sym)
+            except Exception as exc:
+                logger.warning("Error detecting symbols in deleted file %s: %s", del_file, exc)
 
         return modified_symbols
 

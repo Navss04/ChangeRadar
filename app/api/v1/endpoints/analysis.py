@@ -1,5 +1,6 @@
 """Analysis endpoints: create jobs, poll status, retrieve findings, and generate reports."""
 
+import logging
 import os
 from typing import Any, Dict, List
 
@@ -19,6 +20,8 @@ from app.schemas.analysis import (
 from app.services import git_service
 from app.services.change_analysis_service import ChangeAnalysisService
 from app.workers.analysis_worker import run_analysis_job
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -125,8 +128,17 @@ def run_direct_analysis(
     db.commit()
     db.refresh(job)
 
-    report = run_analysis_job(job.id, db)
-    return report
+    try:
+        report = run_analysis_job(job.id, db)
+        return report
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Direct analysis execution failed for repo %s (job %s): %s", body.repo_id, job.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Change impact analysis failed: {str(exc)}",
+        )
 
 
 @router.get("/{job_id}", response_model=AnalysisJobResponse)
