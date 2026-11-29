@@ -23,12 +23,16 @@ venv/
 ENV/
 env/
 
-# Environment files
+# Environment files & Secrets
 .env
-.env*.local
-.env.release
-.env.snapshot
+.env.*
 !.env.example
+*.pem
+*.key
+*.cert
+*.crt
+id_rsa
+id_rsa.pub
 
 # Distribution / packaging
 .Python
