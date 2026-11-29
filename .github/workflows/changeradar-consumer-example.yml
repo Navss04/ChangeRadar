@@ -1,0 +1,60 @@
+name: ChangeRadar Impact Analysis (Consumer Example)
+
+# Example workflow demonstrating how external repositories can integrate ChangeRadar
+# using `uses: <owner>/changeradar@v1` with zero manual dependency installation.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write   # Required to publish PR analysis comment
+  statuses: write        # Required to publish commit status check
+
+jobs:
+  change-impact-gate:
+    name: Deterministic Change Impact Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # fetch-depth: 0 ensures both base and head commits are available locally
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # The ChangeRadar action is self-contained: it automatically adds itself to PYTHONPATH
+      # and installs lightweight CI dependencies without cluttering consumer repo setup.
+      - name: Run ChangeRadar Impact Analysis
+        id: changeradar
+        uses: your-org/changeradar@v1
+        with:
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+          fail-on: 'FAILED'           # Fails the build only if RiskPolicy verdict is FAILED
+          publish: 'true'             # Posts sticky markdown comment and commit status check
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ github.event.pull_request.number }}
+          install-deps: 'true'        # Automatically installs requirements-ci.txt
+
+      - name: Echo Analysis Metrics
+        run: |
+          echo "Verdict: ${{ steps.changeradar.outputs.verdict }}"
+          echo "Risk Score: ${{ steps.changeradar.outputs.risk-score }}"
+          echo "Blast Radius: ${{ steps.changeradar.outputs.blast-radius }}"
+          echo "Breaking Changes: ${{ steps.changeradar.outputs.breaking-changes }}"
+
+      - name: Upload Analysis Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: changeradar-reports
+          path: |
+            changeradar-report.json
+            changeradar-summary.md

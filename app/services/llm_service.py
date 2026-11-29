@@ -1,4 +1,4 @@
-"""LLM Reasoning Service: generates structured, evidence-backed impact assessments."""
+"""Deterministic Reasoning Service: generates structured, evidence-backed impact assessments."""
 
 import json
 import logging
@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 class ComponentRiskExplanation(BaseModel):
     symbol_name: str
     file_path: str = ""
+    line_range: str = ""
+    relationship_source: str = "CONFIRMED_STATIC"
     risk_level: str  # "high", "medium", "low"
     explanation: str
     evidence_path: List[str] = Field(default_factory=list)
@@ -26,6 +28,46 @@ class LLMImpactReport(BaseModel):
     affected_components: List[ComponentRiskExplanation] = Field(default_factory=list)
     suggested_verification: List[str] = Field(default_factory=list)
     cited_symbols: List[str] = Field(default_factory=list)
+    uncertainty_notes: List[str] = Field(default_factory=list)
+    evidence_warnings: List[str] = Field(default_factory=list)
+    provider_used: str = "deterministic"
+
+
+def validate_rag_evidence(
+    report: LLMImpactReport,
+    allowed_symbols: set[str],
+    allowed_files: set[str],
+) -> tuple[LLMImpactReport, List[str]]:
+    """Reject unsupported symbol or file claims from an LLM-generated report."""
+    warnings: List[str] = list(report.evidence_warnings)
+    normalized_files = {f.replace("\\", "/").strip() for f in allowed_files if f}
+
+    valid_cited: List[str] = []
+    for sym in report.cited_symbols:
+        if sym in allowed_symbols:
+            valid_cited.append(sym)
+        else:
+            warnings.append(f"Rejected unsupported cited symbol: '{sym}'")
+
+    valid_components: List[ComponentRiskExplanation] = []
+    for comp in report.affected_components:
+        norm_path = (comp.file_path or "").replace("\\", "/").strip()
+        if comp.symbol_name not in allowed_symbols:
+            warnings.append(f"Rejected unsupported component symbol: '{comp.symbol_name}'")
+            continue
+        if norm_path and normalized_files and norm_path not in normalized_files:
+            warnings.append(f"Rejected unsupported file path '{comp.file_path}' for symbol '{comp.symbol_name}'")
+            continue
+        valid_components.append(comp)
+
+    cleaned = report.model_copy(
+        update={
+            "cited_symbols": valid_cited,
+            "affected_components": valid_components,
+            "evidence_warnings": warnings,
+        }
+    )
+    return cleaned, warnings
 
 
 class BaseLLMProvider(ABC):
@@ -88,6 +130,11 @@ class MockReasoningLLMProvider(BaseLLMProvider):
             path = c.get("path", [])
             cited.append(name)
 
+            start_line = c.get("start_line")
+            end_line = c.get("end_line")
+            line_range = f"L{start_line}-L{end_line}" if start_line and end_line else ""
+            rel_source = c.get("relationship_source", "CONFIRMED_STATIC")
+
             if c.get("distance", 1) == 1:
                 explanation = f"Directly invokes '{mod_name}'. Changes to parameters, return values, or side-effects will immediately impact this function."
             else:
@@ -98,6 +145,8 @@ class MockReasoningLLMProvider(BaseLLMProvider):
                 ComponentRiskExplanation(
                     symbol_name=name,
                     file_path=fpath,
+                    line_range=line_range,
+                    relationship_source=rel_source,
                     risk_level=risk,
                     explanation=explanation,
                     evidence_path=path,
@@ -106,6 +155,7 @@ class MockReasoningLLMProvider(BaseLLMProvider):
 
         # Suggested verifications
         verifications: List[str] = []
+        uncertainty_notes: List[str] = []
         for t in recommended_tests:
             tname = t.get("symbol_name", "")
             if tname:
@@ -116,7 +166,14 @@ class MockReasoningLLMProvider(BaseLLMProvider):
             sname = s.get("symbol_name", "")
             if sname and sname not in cited:
                 cited.append(sname)
-                verifications.append(f"Verify semantically related component '{sname}' for contract compatibility.")
+                verifications.append(
+                    f"Verify SEMANTIC_CANDIDATE '{sname}' ({s.get('file_path', '')}) for contract compatibility."
+                )
+
+        if semantic_matches:
+            uncertainty_notes.append(
+                f"{len(semantic_matches)} semantic candidate(s) were retrieved via vector similarity and are NOT confirmed static call-graph dependencies."
+            )
 
         if not verifications:
             verifications.append(f"Add regression test cases covering modified function '{mod_name}'.")
@@ -124,7 +181,7 @@ class MockReasoningLLMProvider(BaseLLMProvider):
         # General summary explanation matching blueprint Section 9
         summary = (
             f"The modified function '{mod_name}' is called directly or transitively by {len(affected_components)} "
-            f"downstream component(s). The change may alter calculation semantics or execution flows."
+            f"confirmed downstream component(s). The change may alter calculation semantics or execution flows."
         )
 
         return LLMImpactReport(
@@ -135,26 +192,45 @@ class MockReasoningLLMProvider(BaseLLMProvider):
             affected_components=comp_exps,
             suggested_verification=verifications,
             cited_symbols=list(dict.fromkeys(cited)),
+            uncertainty_notes=uncertainty_notes,
+            provider_used="deterministic",
         )
 
 
-class OllamaLLMProvider(BaseLLMProvider):
-    """Ollama local inference provider using open-source models (e.g. llama3, mistral, qwen)."""
+def _collect_allowed_evidence(
+    modified_symbols: List[Dict[str, Any]],
+    affected_components: List[Dict[str, Any]],
+    semantic_matches: List[Dict[str, Any]],
+    recommended_tests: List[Dict[str, Any]],
+) -> tuple[set[str], set[str]]:
+    allowed_symbols: set[str] = set()
+    allowed_files: set[str] = set()
+    for item in modified_symbols:
+        if item.get("name"):
+            allowed_symbols.add(str(item["name"]))
+        if item.get("symbol_name"):
+            allowed_symbols.add(str(item["symbol_name"]))
+        if item.get("file"):
+            allowed_files.add(str(item["file"]))
+        if item.get("file_path"):
+            allowed_files.add(str(item["file_path"]))
+    for group in (affected_components, semantic_matches, recommended_tests):
+        for item in group:
+            if item.get("symbol_name"):
+                allowed_symbols.add(str(item["symbol_name"]))
+            if item.get("file_path"):
+                allowed_files.add(str(item["file_path"]))
+    return allowed_symbols, allowed_files
 
-    def __init__(self, host: str = "http://localhost:11434", model: str = "llama3:latest"):
-        self.host = host
-        self.model = model
 
-    def generate_impact_explanation(
-        self,
-        modified_symbols: List[Dict[str, Any]],
-        affected_components: List[Dict[str, Any]],
-        semantic_matches: List[Dict[str, Any]],
-        recommended_tests: List[Dict[str, Any]],
-    ) -> LLMImpactReport:
-        import httpx
-
-        prompt = f"""You are ChangeRadar, an expert code impact analysis system.
+def _build_impact_prompt(
+    modified_symbols: List[Dict[str, Any]],
+    affected_components: List[Dict[str, Any]],
+    semantic_matches: List[Dict[str, Any]],
+    recommended_tests: List[Dict[str, Any]],
+) -> str:
+    """Format standard ChangeRadar impact analysis prompt."""
+    return f"""You are ChangeRadar, an expert code impact analysis system.
 Analyze the following code change evidence and output strict JSON adhering to this schema:
 {{
   "modified_symbol": string,
@@ -162,39 +238,61 @@ Analyze the following code change evidence and output strict JSON adhering to th
   "risk_level": "high" | "medium" | "low",
   "analysis_explanation": string,
   "affected_components": [
-    {{"symbol_name": string, "file_path": string, "risk_level": string, "explanation": string, "evidence_path": [string]}}
+    {{"symbol_name": string, "file_path": string, "line_range": string, "relationship_source": "CONFIRMED_STATIC" | "SEMANTIC_CANDIDATE", "risk_level": string, "explanation": string, "evidence_path": [string]}}
   ],
   "suggested_verification": [string],
-  "cited_symbols": [string]
+  "cited_symbols": [string],
+  "uncertainty_notes": [string]
 }}
+
+RULES:
+1. Cite ONLY symbols and file paths present in EVIDENCE below. Do NOT invent symbols or files.
+2. Include exact file_path and line_range (e.g. "L10-L25") when available in EVIDENCE.
+3. Clearly distinguish CONFIRMED_STATIC dependencies from SEMANTIC_CANDIDATE vector matches.
+4. State uncertainty in uncertainty_notes when semantic matches lack static call-graph confirmation or context is incomplete.
 
 EVIDENCE:
 Modified symbols: {json.dumps(modified_symbols)}
-Direct and transitive dependents: {json.dumps(affected_components)}
-Semantic matches: {json.dumps(semantic_matches)}
+Confirmed static dependents (CONFIRMED_STATIC): {json.dumps(affected_components)}
+Semantic vector candidates (SEMANTIC_CANDIDATE): {json.dumps(semantic_matches)}
 Recommended tests: {json.dumps(recommended_tests)}
 
 Output ONLY valid JSON:
 """
-        try:
-            resp = httpx.post(
-                f"{self.host}/api/generate",
-                json={"model": self.model, "prompt": prompt, "format": "json", "stream": False},
-                timeout=30.0,
-            )
-            if resp.status_code == 200:
-                data = resp.json().get("response", "{}")
-                parsed = json.loads(data)
-                return LLMImpactReport(**parsed)
-        except Exception as exc:
-            logger.warning("Ollama generation failed (%s); falling back to rule-based reasoner", exc)
-
-        # Fallback
-        return MockReasoningLLMProvider().generate_impact_explanation(
-            modified_symbols, affected_components, semantic_matches, recommended_tests
-        )
 
 
-def get_llm_provider() -> BaseLLMProvider:
-    """Return configured LLM provider, defaulting to deterministic reasoner for offline/local stability."""
+def _extract_json_from_text(raw_text: str) -> Dict[str, Any]:
+    """Parse JSON from model output, handling potential markdown code blocks and preamble text."""
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        lines = text.split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            snippet = text[start : end + 1]
+            return json.loads(snippet)
+        raise
+
+
+def get_llm_provider(
+    db: Any = None,
+    provider_kind: Optional[str] = None,
+    host: Optional[str] = None,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> BaseLLMProvider:
+    """Return deterministic rule-based impact explanation provider.
+
+    External cloud/local LLM providers (Gemini, Ollama) have been removed in favor of
+    strictly deterministic, evidence-backed impact assessments with zero hallucinations.
+    """
     return MockReasoningLLMProvider()

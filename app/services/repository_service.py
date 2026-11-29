@@ -3,6 +3,7 @@
 import logging
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Dict
 
@@ -12,6 +13,22 @@ from app.config import settings
 from app.core.exceptions import ChangeRadarException
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_rmtree(target_path: Path) -> None:
+    """Safely remove a directory tree, clearing Windows read-only attributes."""
+    if not target_path.exists():
+        return
+
+    def _remove_readonly(func, path, _):
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        except Exception:
+            pass
+
+    shutil.rmtree(target_path, onerror=_remove_readonly)
+
 
 
 class RepositoryWorkspaceError(ChangeRadarException):
@@ -82,9 +99,7 @@ class RepositoryService:
                 except Exception as fetch_err:
                     logger.warning("Could not fetch remote updates for %s (%s). Proceeding with local repository workspace.", repo_url, fetch_err)
             else:
-                if dest_dir.exists():
-                    shutil.rmtree(dest_dir, ignore_errors=True)
-                dest_dir.mkdir(parents=True, exist_ok=True)
+                _safe_rmtree(dest_dir)
                 logger.info("Cloning %s (branch %s) to %s", repo_url, branch, dest_dir)
                 try:
                     repo = git.Repo.clone_from(
@@ -95,8 +110,7 @@ class RepositoryService:
                     )
                 except git.exc.GitCommandError as exc1:
                     logger.warning("Shallow clone for %s (branch %s) failed: %s. Retrying clean clone without branch flag...", repo_url, branch, exc1)
-                    shutil.rmtree(dest_dir, ignore_errors=True)
-                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    _safe_rmtree(dest_dir)
                     try:
                         repo = git.Repo.clone_from(
                             url=repo_url,
@@ -105,8 +119,7 @@ class RepositoryService:
                         )
                     except git.exc.GitCommandError as exc2:
                         logger.warning("Branch '%s' clone failed: %s. Falling back to default branch clone...", branch, exc2)
-                        shutil.rmtree(dest_dir, ignore_errors=True)
-                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        _safe_rmtree(dest_dir)
                         try:
                             repo = git.Repo.clone_from(
                                 url=repo_url,

@@ -87,6 +87,9 @@ def assess_change_risk(
         if s.get("change_type") == "modified" and s.get("is_public", True) and not s.get("signature_changed")
     ]
 
+    # 3. Blast Radius - Number of Affected Components (S_aff)
+    num_affected = len(affected_components)
+
     s_api = 0
     if deleted_public:
         s_api = 50
@@ -101,14 +104,18 @@ def assess_change_risk(
             f"Public Interface Altered (35 pts): Parameter signature changed for {names}; may break existing caller contracts."
         )
     elif public_modified:
-        s_api = 15
         names = ", ".join(f"'{s['name']}'" for s in public_modified[:3])
-        risk_factors.append(
-            f"Public Symbol Modified (15 pts): Implementation changed in public function/method(s) {names}."
-        )
+        if num_affected > 0:
+            s_api = 15
+            risk_factors.append(
+                f"Public Symbol Modified (15 pts): Implementation changed in public function/method(s) {names} with {num_affected} downstream caller(s)."
+            )
+        else:
+            s_api = 5
+            risk_factors.append(
+                f"Isolated Public Symbol Modified (5 pts): Implementation changed in {names} with no detected internal callers (low potential external uncertainty)."
+            )
 
-    # 3. Blast Radius - Number of Affected Components (S_aff)
-    num_affected = len(affected_components)
     if num_affected >= 8:
         s_aff = 40
         risk_factors.append(
@@ -161,7 +168,13 @@ def assess_change_risk(
             all_affected_files.add(f)
 
     crit_hits = [f for f in all_affected_files if any(kw in f for kw in critical_keywords)]
-    if crit_hits:
+    has_actual_or_contract_impact = (
+        num_affected > 0
+        or bool(deleted_public)
+        or bool(sig_changed)
+        or bool(configuration_changes)
+    )
+    if crit_hits and has_actual_or_contract_impact:
         s_crit = 20
         sample_crits = ", ".join(crit_hits[:2])
         risk_factors.append(f"Critical Path Involved (20 pts): Architectural core module(s) impacted ({sample_crits}).")
@@ -203,14 +216,14 @@ def assess_change_risk(
     # Determine Classification
     if total_score >= 35 or bool(deleted_public):
         overall_risk = "high"
-    elif total_score >= 15 or affected_components or modified_symbols:
+    elif total_score >= 15 or bool(affected_components):
         overall_risk = "medium"
     else:
         overall_risk = "low"
 
     if not risk_factors:
         if not modified_symbols and not configuration_changes:
-            risk_factors.append("Clean diff: No Python symbol modifications or configuration changes.")
+            risk_factors.append("Clean diff: No code symbol modifications or configuration changes.")
         else:
             risk_factors.append("Low risk: Changes are isolated with zero downstream callers.")
 
@@ -219,11 +232,11 @@ def assess_change_risk(
         if configuration_changes:
             cats = ", ".join(set(c.get("category_label", "Config") for c in configuration_changes))
             summary_explanation = (
-                f"No Python code symbol modifications detected. Identified {len(configuration_changes)} "
+                f"No code symbol modifications detected. Identified {len(configuration_changes)} "
                 f"configuration change(s) ({cats}). Overall risk classified as {overall_risk.upper()} (score: {total_score}/100)."
             )
         else:
-            summary_explanation = "No Python code symbol modifications detected between the specified commits."
+            summary_explanation = "No code symbol modifications detected between the specified commits."
     else:
         mod_names = ", ".join(f"'{m['name']}'" for m in modified_symbols[:4])
         if len(modified_symbols) > 4:
@@ -291,6 +304,15 @@ class ImpactEngine:
         # Map affected_id -> (shortest_distance, shortest_path_of_ids)
         affected_info: dict[str, tuple[int, list[str]]] = {}
 
+        all_mod_ids = set()
+        for mod_sym in modified_symbols:
+            if isinstance(mod_sym, dict):
+                mid = str(mod_sym.get("id") or mod_sym.get("name") or "")
+            else:
+                mid = getattr(mod_sym, "id", str(getattr(mod_sym, "name", "")))
+            if mid:
+                all_mod_ids.add(mid)
+
         for mod_sym in modified_symbols:
             if isinstance(mod_sym, dict):
                 mod_id = str(mod_sym.get("id") or mod_sym.get("name") or "")
@@ -309,8 +331,8 @@ class ImpactEngine:
                     continue
 
                 for caller_id in rev_graph.successors(current_id):
-                    if caller_id == mod_id:
-                        continue  # Never include modified symbol as its own affected dependent
+                    if caller_id in all_mod_ids:
+                        continue  # Never include any modified symbol as a downstream affected dependent
 
                     next_depth = depth + 1
                     next_path = path + [caller_id]

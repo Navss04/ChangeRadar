@@ -59,3 +59,75 @@ class AnalysisError(ChangeRadarException):
         self.job_id = job_id
         self.reason = reason
         super().__init__(f"Analysis job '{job_id}' failed: {reason}")
+
+
+# --- GitHub API & Authentication Exceptions (Phase 19) ---
+
+
+class GitHubAPIError(ChangeRadarException):
+    """Base exception for GitHub REST API errors."""
+
+    def __init__(self, message: str, status_code: int | None = None, response_body: str | None = None):
+        self.status_code = status_code
+        self.response_body = response_body
+        super().__init__(message)
+
+
+class GitHubAuthenticationError(GitHubAPIError):
+    """Raised when GitHub authentication fails (invalid or expired token/key)."""
+
+    def __init__(self, message: str = "GitHub authentication failed: invalid or expired token.", status_code: int = 401, response_body: str | None = None):
+        super().__init__(message, status_code=status_code, response_body=response_body)
+
+
+class GitHubRateLimitExceededError(GitHubAPIError):
+    """Raised when GitHub API rate limits are exceeded (HTTP 403 / 429)."""
+
+    def __init__(
+        self,
+        message: str = "GitHub API rate limit exceeded.",
+        reset_timestamp: int | None = None,
+        retry_after: int | None = None,
+        status_code: int = 403,
+        response_body: str | None = None,
+    ):
+        self.reset_timestamp = reset_timestamp
+        self.retry_after = retry_after
+        super().__init__(message, status_code=status_code, response_body=response_body)
+
+
+class GitHubResourceNotFoundError(GitHubAPIError):
+    """Raised when a requested GitHub resource (repository, pull request, commit) is not found."""
+
+    def __init__(self, message: str = "Requested GitHub resource not found.", status_code: int = 404, response_body: str | None = None):
+        super().__init__(message, status_code=status_code, response_body=response_body)
+
+
+class GitHubPermissionError(GitHubAPIError):
+    """Raised when authenticated GitHub identity lacks required permission or scopes for a resource."""
+
+    def __init__(self, message: str = "Insufficient permissions or scopes for GitHub resource.", status_code: int = 403, response_body: str | None = None):
+        super().__init__(message, status_code=status_code, response_body=response_body)
+
+
+# --- GitHub Webhook Exceptions (Phase 19.3) ---
+
+
+class WebhookError(ChangeRadarException):
+    """Base exception for webhook handling errors."""
+    pass
+
+
+class WebhookSignatureVerificationError(WebhookError):
+    """Raised when webhook HMAC signature is missing, malformed, or invalid."""
+    pass
+
+
+class WebhookConfigurationError(WebhookError):
+    """Raised when webhook processing is invoked but GITHUB_WEBHOOK_SECRET is unconfigured."""
+    pass
+
+
+class WebhookPayloadError(WebhookError):
+    """Raised when webhook payload JSON is malformed or missing required fields."""
+    pass

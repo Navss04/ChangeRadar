@@ -16,6 +16,7 @@ from app.models.repository import Repository
 from app.models.repository_file import RepositoryFile
 from app.services.github_service import validate_repo_url
 from app.services.repository_service import RepositoryService
+from app.services.treesitter_service import detect_language, is_supported_language
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,12 @@ IGNORED_DIRS: Set[str] = {
     ".idea",
     ".vscode",
     ".eggs",
+    "target",
+    "vendor",
+    "bin",
+    "obj",
+    ".next",
+    "out",
 }
 
 
@@ -78,7 +85,8 @@ class IndexingService:
                     logger.warning("Reached maximum file scanning limit (%d files)", settings.MAX_REPO_FILES)
                     break
 
-                if not fname.endswith(".py"):
+                lang = detect_language(fname)
+                if not lang:
                     continue
 
                 abs_fpath = Path(dirpath) / fname
@@ -95,7 +103,7 @@ class IndexingService:
                         ScannedFile(
                             relative_path=rel_path,
                             absolute_path=str(abs_fpath),
-                            language="python",
+                            language=lang,
                             size_bytes=stat.st_size,
                             content_hash=content_hash,
                             commit_sha=commit_sha,
@@ -104,7 +112,7 @@ class IndexingService:
                 except Exception as exc:
                     logger.warning("Could not scan file %s: %s", abs_fpath, exc)
 
-        logger.info("Scanned %d Python source files in %s", len(scanned), local_path)
+        logger.info("Scanned %d source files in %s", len(scanned), local_path)
         return scanned
 
     def execute_ingestion(self, repo_id: str, db: Session) -> Dict[str, Any]:

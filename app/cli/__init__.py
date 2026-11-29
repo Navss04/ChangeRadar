@@ -1,0 +1,1 @@
+"""ChangeRadar CLI package."""

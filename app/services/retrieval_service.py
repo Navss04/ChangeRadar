@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 
@@ -10,6 +10,7 @@ from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
 from app.services.embedding_service import BaseEmbeddingProvider, get_embedding_provider
 from app.services.impact_engine import ImpactEngine
+from app.services.vector_store import ChromaVectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +24,27 @@ class SemanticRetrievalResult:
     similarity_score: float
     matched_chunk_text: str
     is_test: bool
+    start_line: int = 0
+    end_line: int = 0
+    commit_hash: str = ""
+    relationship_source: str = "SEMANTIC_CANDIDATE"
 
 
 class RetrievalService:
     """Performs semantic similarity search over indexed code chunks."""
 
-    def __init__(self, embedding_provider: BaseEmbeddingProvider | None = None):
+    def __init__(
+        self,
+        embedding_provider: BaseEmbeddingProvider | None = None,
+        vector_store: ChromaVectorStore | None = None,
+    ):
         self.embedding_provider = embedding_provider or get_embedding_provider()
+        self._vector_store = vector_store
+
+    def _get_vector_store(self) -> ChromaVectorStore:
+        if self._vector_store is None:
+            self._vector_store = ChromaVectorStore()
+        return self._vector_store
 
     @staticmethod
     def _cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
@@ -132,6 +147,93 @@ class RetrievalService:
             symbol_lookup=symbol_lookup,
             top_k=top_k * 2,
             min_similarity=0.30,
+            exclude_symbol_ids=exclude_ids,
+        )
+
+        related_components = [m for m in matches if not m.is_test][:top_k]
+        related_tests = [m for m in matches if m.is_test][:top_k]
+
+        return {
+            "related_components": related_components,
+            "related_tests": related_tests,
+        }
+
+    def search_persistent(
+        self,
+        query: str,
+        repository_id: str,
+        commit_hash: Optional[str] = None,
+        top_k: int = 5,
+        min_similarity: float = 0.25,
+        exclude_symbol_ids: Optional[Set[str]] = None,
+    ) -> List[SemanticRetrievalResult]:
+        """Perform persistent semantic search in ChromaDB scoped to repository and optional commit."""
+        if not query or not query.strip() or not repository_id:
+            return []
+
+        query_vec = self.embedding_provider.embed_text(query)
+        hits = self._get_vector_store().query(
+            query_embedding=query_vec,
+            repository_id=repository_id,
+            commit_hash=commit_hash,
+            top_k=top_k,
+            min_similarity=min_similarity,
+            exclude_symbol_ids=exclude_symbol_ids,
+        )
+
+        results: List[SemanticRetrievalResult] = []
+        for hit in hits:
+            is_test = ImpactEngine.is_test_symbol(hit.file_path, hit.symbol_name)
+            results.append(
+                SemanticRetrievalResult(
+                    symbol_id=hit.symbol_id,
+                    symbol_name=hit.symbol_name,
+                    file_path=hit.file_path,
+                    symbol_type=hit.symbol_type,
+                    similarity_score=hit.similarity_score,
+                    matched_chunk_text=hit.chunk_text,
+                    is_test=is_test,
+                    start_line=hit.start_line,
+                    end_line=hit.end_line,
+                    commit_hash=hit.commit_hash,
+                    relationship_source=hit.relationship_source,
+                )
+            )
+        return results
+
+    def retrieve_for_changed_symbols(
+        self,
+        repository_id: str,
+        modified_symbols: List[CodeSymbol],
+        static_affected_ids: Set[str],
+        commit_hash: Optional[str] = None,
+        top_k: int = 5,
+        min_similarity: float = 0.30,
+    ) -> Dict[str, List[SemanticRetrievalResult]]:
+        """Retrieve semantically related components and tests from persistent ChromaDB."""
+        exclude_ids = set(static_affected_ids)
+        query_parts: List[str] = []
+
+        for m in modified_symbols:
+            sym_id = getattr(m, "id", "")
+            if sym_id:
+                exclude_ids.add(sym_id)
+            name = getattr(m, "symbol_name", "")
+            sig = getattr(m, "signature", "") or ""
+            doc = getattr(m, "docstring", "") or ""
+            src = (getattr(m, "source_code", "") or "")[:400]
+            query_parts.append(f"{name} {sig} {doc} {src}".strip())
+
+        combined_query = "\n".join(part for part in query_parts if part)
+        if not combined_query.strip():
+            return {"related_components": [], "related_tests": []}
+
+        matches = self.search_persistent(
+            query=combined_query,
+            repository_id=repository_id,
+            commit_hash=commit_hash,
+            top_k=top_k * 2,
+            min_similarity=min_similarity,
             exclude_symbol_ids=exclude_ids,
         )
 

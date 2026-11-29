@@ -66,6 +66,27 @@ def init_db():
                 for col_name, col_def in desired_columns:
                     if col_name not in existing_cols:
                         conn.execute(text(f"ALTER TABLE repositories ADD COLUMN {col_name} {col_def}"))
+
+                chunk_cols = [
+                    row[1]
+                    for row in conn.execute(text("PRAGMA table_info(code_chunks)")).fetchall()
+                ]
+                desired_chunk_columns = [
+                    ("repository_id", "VARCHAR(36)"),
+                    ("commit_hash", "VARCHAR(64)"),
+                    ("file_path", "VARCHAR(512)"),
+                    ("symbol_name", "VARCHAR(255)"),
+                    ("symbol_type", "VARCHAR(64)"),
+                    ("start_line", "INTEGER"),
+                    ("end_line", "INTEGER"),
+                    ("content_hash", "VARCHAR(64)"),
+                    ("embedding_model", "VARCHAR(128)"),
+                    ("embedding_dim", "INTEGER"),
+                ]
+                for col_name, col_def in desired_chunk_columns:
+                    if col_name not in chunk_cols:
+                        conn.execute(text(f"ALTER TABLE code_chunks ADD COLUMN {col_name} {col_def}"))
+
                 conn.commit()
         except Exception as exc:
             import logging

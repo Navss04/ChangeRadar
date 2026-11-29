@@ -7,7 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 RepositoryStatus = Enum(
-    "pending", "indexing", "indexed", "failed", name="repository_status"
+    "pending", "indexing", "indexed", "failed", "unindexed", name="repository_status"
 )
 
 

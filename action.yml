@@ -1,0 +1,217 @@
+name: 'ChangeRadar Deterministic Change Impact Analysis'
+description: 'Fast, deterministic code-change impact analysis and RiskPolicy evaluation for GitHub Pull Requests. Zero LLM hallucinations.'
+author: 'ChangeRadar Team'
+branding:
+  icon: 'activity'
+  color: 'blue'
+
+inputs:
+  base-sha:
+    description: 'Base commit SHA or branch ref to compare against (e.g. main, origin/main, ${{ github.event.pull_request.base.sha }})'
+    required: false
+    default: '${{ github.event.pull_request.base.sha }}'
+  base-ref:
+    description: 'Alias for base-sha: Base branch ref or commit SHA (e.g. main, origin/main)'
+    required: false
+    default: ''
+  head-sha:
+    description: 'Head commit SHA to analyze'
+    required: false
+    default: '${{ github.event.pull_request.head.sha || github.sha }}'
+  head-ref:
+    description: 'Alias for head-sha: Head branch ref or commit SHA'
+    required: false
+    default: ''
+  repo-path:
+    description: 'Path to checked out Git repository'
+    required: false
+    default: '${{ github.workspace }}'
+  risk-threshold:
+    description: 'Numeric risk threshold (0.0 - 100.0). Fails the policy gate if evaluated risk score meets or exceeds this value.'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Policy gate failure threshold: FAILED (default: only policy failures block build), WARNING (fail on warnings), or NEVER'
+    required: false
+    default: 'FAILED'
+  publish:
+    description: 'Whether to publish PR analysis comment and commit status check to GitHub (true/false)'
+    required: false
+    default: 'false'
+  github-token:
+    description: 'GitHub token with pull-requests:write and statuses:write permissions (required only when publish is true)'
+    required: false
+    default: '${{ github.token }}'
+  pr-number:
+    description: 'Pull Request number for publishing review comments'
+    required: false
+    default: '${{ github.event.pull_request.number }}'
+  output-json:
+    description: 'File path to save the structured JSON analysis report'
+    required: false
+    default: 'changeradar-report.json'
+  output-markdown:
+    description: 'File path to save the Markdown analysis summary'
+    required: false
+    default: 'changeradar-summary.md'
+  install-deps:
+    description: 'Whether to automatically install ChangeRadar Python CI dependencies (true/false)'
+    required: false
+    default: 'true'
+
+outputs:
+  verdict:
+    description: 'Policy gate verdict (PASSED, WARNING, or FAILED)'
+    value: '${{ steps.run-changeradar.outputs.verdict }}'
+  risk-score:
+    description: 'Deterministic multi-factor risk score (0-100 pts)'
+    value: '${{ steps.run-changeradar.outputs.risk_score }}'
+  changed-files:
+    description: 'Number of changed source files'
+    value: '${{ steps.run-changeradar.outputs.changed_files }}'
+  blast-radius:
+    description: 'Total number of downstream affected components'
+    value: '${{ steps.run-changeradar.outputs.blast_radius }}'
+  breaking-changes:
+    description: 'Number of breaking API changes detected'
+    value: '${{ steps.run-changeradar.outputs.breaking_changes }}'
+  report-path:
+    description: 'Path to generated JSON report file'
+    value: '${{ inputs.output-json }}'
+  summary-path:
+    description: 'Path to generated Markdown summary file'
+    value: '${{ inputs.output-markdown }}'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run ChangeRadar Standalone CI Runner
+      id: run-changeradar
+      shell: bash
+      env:
+        ACTION_PATH: '${{ github.action_path }}'
+        INPUT_BASE_SHA: '${{ inputs.base-sha }}'
+        INPUT_BASE_REF: '${{ inputs.base-ref }}'
+        INPUT_HEAD_SHA: '${{ inputs.head-sha }}'
+        INPUT_HEAD_REF: '${{ inputs.head-ref }}'
+        INPUT_REPO_PATH: '${{ inputs.repo-path }}'
+        INPUT_RISK_THRESHOLD: '${{ inputs.risk-threshold }}'
+        INPUT_FAIL_ON: '${{ inputs.fail-on }}'
+        INPUT_PUBLISH: '${{ inputs.publish }}'
+        INPUT_TOKEN: '${{ inputs.github-token }}'
+        INPUT_PR_NUM: '${{ inputs.pr-number }}'
+        INPUT_OUT_JSON: '${{ inputs.output-json }}'
+        INPUT_OUT_MD: '${{ inputs.output-markdown }}'
+        INPUT_INSTALL_DEPS: '${{ inputs.install-deps }}'
+        GITHUB_REPOSITORY: '${{ github.repository }}'
+        WORKSPACE_PATH: '${{ github.workspace }}'
+      run: |
+        set -e
+
+        # 1. Resolve Action Directory and PYTHONPATH for External vs Local Use
+        ACT_DIR="${ACTION_PATH}"
+        if [ -z "$ACT_DIR" ]; then
+          ACT_DIR="."
+        fi
+
+        export PYTHONPATH="${ACT_DIR}:${PYTHONPATH:-}"
+
+        # 2. Install lightweight CI dependencies if enabled
+        if [ "${INPUT_INSTALL_DEPS}" = "true" ]; then
+          REQ_FILE="${ACT_DIR}/requirements-ci.txt"
+          if [ ! -f "$REQ_FILE" ]; then
+            REQ_FILE="${ACT_DIR}/requirements.txt"
+          fi
+          if [ -f "$REQ_FILE" ]; then
+            echo "Installing ChangeRadar CI dependencies from ${REQ_FILE}..."
+            python -m pip install --quiet --disable-pip-version-check -r "${REQ_FILE}"
+          fi
+        fi
+
+        # 3. Resolve target repository path (default to workspace or current dir)
+        TARGET_REPO="${INPUT_REPO_PATH}"
+        if [ -z "$TARGET_REPO" ]; then
+          TARGET_REPO="${WORKSPACE_PATH:-.}"
+        fi
+
+        # 4. Resolve base and head (support ref or sha aliases)
+        BASE="${INPUT_BASE_REF}"
+        if [ -z "$BASE" ] || [ "$BASE" = "null" ]; then
+          BASE="${INPUT_BASE_SHA}"
+        fi
+        if [ -z "$BASE" ] || [ "$BASE" = "null" ]; then
+          BASE="HEAD~1"
+        fi
+
+        HEAD="${INPUT_HEAD_REF}"
+        if [ -z "$HEAD" ] || [ "$HEAD" = "null" ]; then
+          HEAD="${INPUT_HEAD_SHA}"
+        fi
+        if [ -z "$HEAD" ] || [ "$HEAD" = "null" ]; then
+          HEAD="HEAD"
+        fi
+
+        # 5. Construct runner arguments
+        ARGS=(
+          "--repo-path" "${TARGET_REPO}"
+          "--base-sha" "${BASE}"
+          "--head-sha" "${HEAD}"
+          "--fail-on" "${INPUT_FAIL_ON}"
+          "--output-json" "${INPUT_OUT_JSON}"
+          "--output-markdown" "${INPUT_OUT_MD}"
+        )
+
+        if [ -n "$INPUT_RISK_THRESHOLD" ]; then
+          ARGS+=("--risk-threshold" "${INPUT_RISK_THRESHOLD}")
+        fi
+
+        if [ -n "$GITHUB_REPOSITORY" ]; then
+          ARGS+=("--github-repository" "$GITHUB_REPOSITORY")
+        fi
+
+        if [ -n "$INPUT_PR_NUM" ] && [ "$INPUT_PR_NUM" != "null" ]; then
+          ARGS+=("--pr-number" "$INPUT_PR_NUM")
+        fi
+
+        if [ "$INPUT_PUBLISH" = "true" ]; then
+          ARGS+=("--publish")
+          if [ -n "$INPUT_TOKEN" ]; then
+            ARGS+=("--github-token" "$INPUT_TOKEN")
+          fi
+        fi
+
+        # Disable immediate exit to capture runner exit code
+        set +e
+
+        # 6. Execute standalone runner
+        python -m app.cli.ci_runner "${ARGS[@]}"
+        RUNNER_EXIT=$?
+
+        # 7. Export step outputs if JSON report was generated
+        if [ -f "${INPUT_OUT_JSON}" ]; then
+          python -c '
+        import json, os
+        try:
+            with open(os.environ["INPUT_OUT_JSON"]) as f:
+                d = json.load(f)
+            gh_out = os.environ.get("GITHUB_OUTPUT")
+            if gh_out:
+                with open(gh_out, "a") as out:
+                    out.write(f"verdict={d.get(\"verdict\", \"UNKNOWN\")}\n")
+                    out.write(f"risk_score={d.get(\"risk_score\", 0.0)}\n")
+                    out.write(f"changed_files={d.get(\"changed_files_count\", 0)}\n")
+                    out.write(f"blast_radius={d.get(\"total_blast_radius\", 0)}\n")
+                    out.write(f"breaking_changes={d.get(\"breaking_changes_count\", 0)}\n")
+        except Exception as e:
+            print(f"Warning: Failed to export GitHub outputs: {e}")
+        '
+        fi
+
+        # 8. Write Markdown summary to GitHub Actions Step Summary if available and not already appended
+        if [ -f "${INPUT_OUT_MD}" ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
+          if ! grep -q "<!-- ChangeRadar Analysis -->" "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
+            cat "${INPUT_OUT_MD}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
+
+        exit $RUNNER_EXIT

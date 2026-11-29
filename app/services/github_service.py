@@ -179,3 +179,19 @@ def inspect_remote_repository(
 
     raise RemoteRepositoryNotFoundError(repo_url)
 
+
+# --- Phase 19: Centralized GitHub API & Auth Re-exports ---
+
+from app.services.github_auth import (  # noqa: E402
+    AnonymousAuthProvider,
+    GitHubAppAuthProvider,
+    GitHubAuthProvider,
+    TokenAuthProvider,
+    mask_secret,
+    resolve_auth_provider,
+)
+from app.services.github_client import (  # noqa: E402
+    GitHubClient,
+    get_github_client,
+)
+

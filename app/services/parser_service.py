@@ -26,6 +26,7 @@ class ParsedSymbol:
     docstring_start_line: Optional[int] = None
     docstring_end_line: Optional[int] = None
     ast_node: Optional[ast.AST] = None
+    heritage: Optional[dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------------------

@@ -12,4 +12,7 @@ pytest-asyncio==0.24.0
 gitpython==3.1.43
 networkx==3.3
 numpy>=1.26.0
+tree-sitter>=0.21.3
+tree-sitter-languages>=1.10.2
+pyyaml>=6.0.0
 sentence-transformers>=3.0.0

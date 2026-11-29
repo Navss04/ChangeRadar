@@ -317,7 +317,7 @@ def test_empty_diff_handling():
         assert report["overall_risk"] == "low"
         assert len(report["modified_symbols"]) == 0
         assert len(report["affected_components"]) == 0
-        assert "No Python code symbol modifications" in report["summary_explanation"]
+        assert "No code symbol modifications" in report["summary_explanation"]
     finally:
         db.close()
 

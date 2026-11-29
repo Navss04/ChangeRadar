@@ -1,0 +1,67 @@
+name: ChangeRadar Impact Analysis
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+# Permissions: read-only by default; write permissions required only when publish: true
+permissions:
+  contents: read
+  pull-requests: write   # Required only to post/update PR analysis comment
+  statuses: write        # Required only to post commit status check
+
+jobs:
+  impact-analysis:
+    name: Deterministic Change Impact Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # fetch-depth: 0 ensures full git history and base commit SHA are available
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run ChangeRadar Analysis & Policy Gate
+        id: changeradar
+        uses: ./
+        with:
+          base-sha: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+          head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+          fail-on: 'FAILED'           # 'FAILED' (default), 'WARNING', or 'NEVER'
+          # risk-threshold: 75.0      # Optional: fail policy gate if risk score >= threshold
+          publish: ${{ github.event_name == 'pull_request' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pr-number: ${{ github.event.pull_request.number }}
+          output-json: 'changeradar-report.json'
+          output-markdown: 'changeradar-summary.md'
+
+      - name: Log ChangeRadar Outputs
+        run: |
+          echo "Verdict: ${{ steps.changeradar.outputs.verdict }}"
+          echo "Risk Score: ${{ steps.changeradar.outputs.risk-score }}"
+          echo "Blast Radius: ${{ steps.changeradar.outputs.blast-radius }}"
+          echo "Breaking Changes: ${{ steps.changeradar.outputs.breaking-changes }}"
+
+      - name: Upload Analysis Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: changeradar-impact-reports
+          path: |
+            changeradar-report.json
+            changeradar-summary.md
+          retention-days: 14

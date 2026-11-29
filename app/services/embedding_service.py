@@ -1,14 +1,21 @@
-"""Embedding service: modular code embedding generation with fallback support."""
+"""Embedding service: explicit semantic embedding generation with Sentence Transformers."""
 
 import hashlib
 import logging
+import os
 import re
 from abc import ABC, abstractmethod
 from typing import List
 
 import numpy as np
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
+
+
+class EmbeddingModelUnavailableError(RuntimeError):
+    """Raised when the configured semantic embedding model cannot be loaded."""
 
 
 class BaseEmbeddingProvider(ABC):
@@ -18,6 +25,10 @@ class BaseEmbeddingProvider(ABC):
     def embed_text(self, text: str) -> List[float]:
         """Generate a normalized embedding vector for a single string."""
         pass
+
+    def embed_query(self, text: str) -> List[float]:
+        """Convenience alias for embed_text."""
+        return self.embed_text(text)
 
     @abstractmethod
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
@@ -30,13 +41,17 @@ class BaseEmbeddingProvider(ABC):
         """Return the dimensionality of the generated vectors."""
         pass
 
+    @property
+    def model_identifier(self) -> str:
+        """Return an explicit identifier for the embedding model."""
+        return self.__class__.__name__
+
 
 class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
-    """Deterministic, lightweight local vector embedding provider.
+    """Deterministic, lightweight local feature-hashing baseline provider.
 
-    Uses subword character n-grams (FastText style) and token hash projections.
-    Captures morphological and semantic code similarities (snake_case, camelCase, stems)
-    100% locally with NumPy without requiring external model downloads.
+    Used only when explicitly requested (e.g. offline baseline benchmarks).
+    Never silently substituted for semantic embeddings.
     """
 
     def __init__(self, dimension: int = 128):
@@ -46,9 +61,12 @@ class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
     def dimension(self) -> int:
         return self._dim
 
+    @property
+    def model_identifier(self) -> str:
+        return f"local-feature-hash-{self._dim}"
+
     @staticmethod
     def _extract_features(text: str) -> List[str]:
-        # Split on whitespace, underscores, and camelCase boundaries
         s1 = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
         clean = s1.lower().replace("_", " ").replace(".", " ").replace(":", " ")
         words = [w for w in re.split(r"\s+", clean) if w]
@@ -57,7 +75,6 @@ class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
         for w in words:
             features.append(w)
             if len(w) >= 3:
-                # 3-gram and 4-gram character features
                 for n in (3, 4):
                     for i in range(len(w) - n + 1):
                         features.append(w[i : i + n])
@@ -89,7 +106,7 @@ class LocalFeatureEmbeddingProvider(BaseEmbeddingProvider):
 
 
 class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
-    """Sentence Transformers provider (e.g. all-MiniLM-L6-v2)."""
+    """Semantic embedding provider backed by Sentence Transformers (default: all-MiniLM-L6-v2)."""
 
     def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
         self.model_name = model_name
@@ -98,13 +115,24 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
 
     def _load_model(self):
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(self.model_name)
-            self._dim = self._model.get_sentence_embedding_dimension()
+            try:
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                from sentence_transformers import SentenceTransformer
+
+                self._model = SentenceTransformer(self.model_name)
+                self._dim = int(self._model.get_sentence_embedding_dimension())
+            except Exception as exc:
+                raise EmbeddingModelUnavailableError(
+                    f"Semantic embedding model '{self.model_name}' is unavailable: {exc}"
+                ) from exc
 
     @property
     def dimension(self) -> int:
         return self._dim
+
+    @property
+    def model_identifier(self) -> str:
+        return self.model_name
 
     def embed_text(self, text: str) -> List[float]:
         self._load_model()
@@ -112,11 +140,30 @@ class SentenceTransformerEmbeddingProvider(BaseEmbeddingProvider):
         return vec.tolist()
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
         self._load_model()
         vecs = self._model.encode(texts, normalize_embeddings=True)
-        return vecs.tolist()
+        return [v.tolist() for v in vecs]
 
 
-def get_embedding_provider() -> BaseEmbeddingProvider:
-    """Factory: returns high-performance LocalFeature provider for fast local indexing."""
-    return LocalFeatureEmbeddingProvider(dimension=128)
+def get_embedding_provider(
+    provider_name: str | None = None,
+    model_name: str | None = None,
+) -> BaseEmbeddingProvider:
+    """Return the explicitly configured embedding provider.
+
+    Defaults to SentenceTransformerEmbeddingProvider('all-MiniLM-L6-v2').
+    Never silently falls back to character-hash embeddings.
+    """
+    selected = (provider_name or settings.EMBEDDING_PROVIDER).strip().lower()
+    target_model = (model_name or settings.EMBEDDING_MODEL_NAME).strip()
+
+    if selected == "local_feature":
+        return LocalFeatureEmbeddingProvider(dimension=128)
+    if selected == "sentence_transformer":
+        return SentenceTransformerEmbeddingProvider(model_name=target_model)
+
+    raise EmbeddingModelUnavailableError(
+        f"Unsupported embedding provider '{selected}'. Expected 'sentence_transformer' or 'local_feature'."
+    )
